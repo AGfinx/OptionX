@@ -27,5 +27,47 @@
     "FEATURE_ADMIN_CONSOLE": "true",
     "SESSION_TTL_SECONDS": "900",
     "REFRESH_TTL_SECONDS": "604800"
+  },
+  "env": {
+    "staging": {
+      "name": "hyperiv-trading-cockpit-staging",
+      "services": [
+        {
+          "binding": "WORKER_SELF_REFERENCE",
+          "service": "hyperiv-trading-cockpit-staging"
+        }
+      ],
+      "vars": {
+        "HYPERIV_ENV": "staging",
+        "APP_BASE_URL": "https://staging.your-domain.example",
+        "API_BASE_URL": "https://api.your-domain.example",
+        "REALTIME_WS_URL": "wss://stream.your-domain.example",
+        "FEATURE_PAPER_TRADING": "true",
+        "FEATURE_CONTROLLED_LIVE_TRADING": "false",
+        "FEATURE_ADMIN_CONSOLE": "true",
+        "SESSION_TTL_SECONDS": "900",
+        "REFRESH_TTL_SECONDS": "604800"
+      }
+    },
+    "production": {
+      "name": "hyperiv-trading-cockpit",
+      "services": [
+        {
+          "binding": "WORKER_SELF_REFERENCE",
+          "service": "hyperiv-trading-cockpit"
+        }
+      ],
+      "vars": {
+        "HYPERIV_ENV": "production",
+        "APP_BASE_URL": "https://app.your-domain.example",
+        "API_BASE_URL": "https://api.your-domain.example",
+        "REALTIME_WS_URL": "wss://stream.your-domain.example",
+        "FEATURE_PAPER_TRADING": "true",
+        "FEATURE_CONTROLLED_LIVE_TRADING": "false",
+        "FEATURE_ADMIN_CONSOLE": "true",
+        "SESSION_TTL_SECONDS": "900",
+        "REFRESH_TTL_SECONDS": "604800"
+      }
+    }
   }
 }
