@@ -7,7 +7,30 @@
 
 All server-only secrets (`DATABASE_URL`, `REDIS_URL`, `SESSION_SIGNING_SECRET`, `DERIBIT_CONTROLLED_LIVE_KEY`, `DERIBIT_CONTROLLED_LIVE_SECRET`) must be injected through a KMS / managed secret store and never via `NEXT_PUBLIC_*`.
 
-## 2. Database Migrations
+## 2. Cloudflare Workers Deployment (`@opennextjs/cloudflare`)
+The repository is configured for Cloudflare Workers via [open-next.config.ts](../open-next.config.ts) and [wrangler.jsonc](../wrangler.jsonc) (`nodejs_compat` enabled).
+
+1. **Build Cloudflare bundle:**
+   ```bash
+   pnpm run cf:build
+   ```
+2. **Set encrypted server secrets in Cloudflare (never in `wrangler.jsonc` or `NEXT_PUBLIC_*`):**
+   ```bash
+   npx wrangler secret put SESSION_SIGNING_SECRET
+   npx wrangler secret put DATABASE_URL
+   npx wrangler secret put REDIS_URL
+   ```
+   Optionally set `APP_BASE_URL`, `API_BASE_URL`, and `CORS_ALLOWED_ORIGINS` for your custom Cloudflare domain.
+3. **Deploy to Cloudflare:**
+   ```bash
+   pnpm run cf:deploy
+   ```
+4. **Cloudflare Runtime Notes:**
+   - `/api/stream` (SSE) gracefully closes and instructs `EventSource` to reconnect every `25s` so Cloudflare Worker isolates never hit long-lived connection limits.
+   - Public market-data WebSockets (`wss://www.deribit.com/ws/api/v2`, `wss://stream.binance.com:9443/stream`) connect directly from the browser over WSS.
+   - Cloudflare Worker isolates do not share `globalThis` memory across POPs/isolates; connect **Cloudflare Hyperdrive + PostgreSQL** (`db/migrations/*.sql`) and **Redis** before multi-user production traffic.
+
+## 3. Database Migrations
 SQL migrations are located in `db/migrations/`:
 1. `001_initial_commercial_schema.sql` — organizations, users, MFA/passkey fields, sessions, runtime flags, and immutable `audit_events` trigger.
 2. `002_paper_and_live_orders.sql` — `risk_limits`, `accounts`, `orders` (13-state machine + idempotency unique index), `fills`, `positions`.

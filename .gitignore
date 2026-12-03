@@ -1,1 +1,8 @@
 node_modules
+.next
+.open-next
+.wrangler
+.dev.vars
+.env
+.env.local
+cloudflare-env.d.ts

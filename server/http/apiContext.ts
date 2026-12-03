@@ -43,10 +43,17 @@ export function checkCsrfAndRateLimit(
     const origin = req.headers.get('origin');
     if (origin) {
       const cfg = getPlatformEnvironmentConfig();
+      const sameOrigin = origin === req.nextUrl.origin;
+      const isCloudflarePreviewOrWorker =
+        origin.endsWith('.workers.dev') || origin.endsWith('.pages.dev');
       const allowed =
+        sameOrigin ||
         cfg.corsAllowedOrigins.includes(origin) ||
         origin.startsWith('http://localhost:') ||
-        origin.startsWith('http://127.0.0.1:');
+        origin.startsWith('http://127.0.0.1:') ||
+        (isCloudflarePreviewOrWorker &&
+          (req.headers.get('host') === new URL(origin).host ||
+            cfg.corsAllowedOrigins.includes('*')));
       if (!allowed) {
         return NextResponse.json(
           { error: 'CSRF / Origin check rejected request' },

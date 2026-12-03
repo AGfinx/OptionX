@@ -1,0 +1,8 @@
+# Local Cloudflare Workers / Wrangler secrets template (copy to .dev.vars for cf:preview)
+# NEVER commit .dev.vars or real secrets to source control.
+
+SESSION_SIGNING_SECRET=replace-with-local-256bit-random-secret
+# DATABASE_URL=postgres://...
+# REDIS_URL=redis://...
+# DERIBIT_CONTROLLED_LIVE_KEY=
+# DERIBIT_CONTROLLED_LIVE_SECRET=
