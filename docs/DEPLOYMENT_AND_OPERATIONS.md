@@ -15,19 +15,18 @@ The repository is configured for Cloudflare Workers via [open-next.config.ts](..
    pnpm install --frozen-lockfile
    pnpm run cf:build
    ```
-   *(If Cloudflare's Worker/Pages Build UI prompts for install, build, and deploy commands, use `pnpm install --frozen-lockfile`, `pnpm run cf:build`, and `npx wrangler deploy --env production` or `--env staging`.)*
+   *(In Cloudflare Workers Builds, use `pnpm install --frozen-lockfile` / `pnpm run cf:build` as the build command and `npx wrangler deploy` or `pnpm run cf:deploy` as the deploy command for Worker `optionx`.)*
 2. **Set encrypted server secrets in Cloudflare (never in `wrangler.jsonc` or `NEXT_PUBLIC_*`):**
    ```bash
-   npx wrangler secret put SESSION_SIGNING_SECRET --env production
-   npx wrangler secret put DATABASE_URL --env production
-   npx wrangler secret put REDIS_URL --env production
+   npx wrangler secret put SESSION_SIGNING_SECRET
+   npx wrangler secret put DATABASE_URL
+   npx wrangler secret put REDIS_URL
    ```
-   Update the placeholder `APP_BASE_URL`, `API_BASE_URL`, `REALTIME_WS_URL`, and `CORS_ALLOWED_ORIGINS` values in `wrangler.jsonc` (`env.staging` / `env.production`) for your custom Cloudflare domains.
+   Optionally set `APP_BASE_URL`, `API_BASE_URL`, and `CORS_ALLOWED_ORIGINS` for your custom Cloudflare domain.
 3. **Deploy to Cloudflare:**
    ```bash
-   npx wrangler deploy --env staging
-   npx wrangler deploy --env production
-   # or default environment:
+   npx wrangler deploy
+   # or:
    pnpm run cf:deploy
    ```
 4. **Cloudflare Runtime Notes:**
