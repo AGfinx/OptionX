@@ -12,6 +12,7 @@ import {
   mergeDeribitTicker,
 } from '@/lib/providers/deribitProvider';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import type { ChartInterval } from '@/lib/schemas/cockpit';
 
 /**
  * Coordinates lifecycle of real, unauthenticated public data providers:
@@ -23,7 +24,7 @@ import { useCockpitStore } from '@/state/useCockpitStore';
  */
 export function startPublicDataConnections(): {
   updateSelectedInstrument: (prev: string | null, next: string) => void;
-  refreshKlines: (interval: '15m' | '1h' | '4h') => void;
+  refreshKlines: (interval: ChartInterval) => void;
   stop: () => void;
 } {
   let stopped = false;
@@ -58,11 +59,11 @@ export function startPublicDataConnections(): {
     onReconnect: () => store().recordProviderReconnect('binance'),
   });
 
-  const loadKlines = async (interval: '15m' | '1h' | '4h') => {
+  const loadKlines = async (interval: ChartInterval) => {
     try {
       const [btcBars, ethBars] = await Promise.all([
-        fetchBinanceKlines('BTC', interval, 48),
-        fetchBinanceKlines('ETH', interval, 48),
+        fetchBinanceKlines('BTC', interval, 120),
+        fetchBinanceKlines('ETH', interval, 120),
       ]);
       if (stopped) return;
       store().ingestUnderlyingBars('BTC', interval, btcBars);

@@ -1,4 +1,5 @@
 import type {
+  ChartInterval,
   HypotheticalContract,
   LiveOptionQuote,
   ModelPricingRow,
@@ -35,12 +36,19 @@ export function normCdf(x: number): number {
  */
 export function computeRealizedVolatilityFromCloses(
   closes: number[],
-  interval: '15m' | '1h' | '4h',
+  interval: ChartInterval,
   underlying: 'BTC' | 'ETH',
   source: string
 ): RealizedVolEstimate {
-  const periodsPerYear =
-    interval === '15m' ? 365 * 24 * 4 : interval === '4h' ? 365 * 6 : 365 * 24;
+  const periodsPerYearMap: Record<ChartInterval, number> = {
+    '1m': 365 * 24 * 60,
+    '5m': 365 * 24 * 12,
+    '15m': 365 * 24 * 4,
+    '1h': 365 * 24,
+    '4h': 365 * 6,
+    '1d': 365,
+  };
+  const periodsPerYear = periodsPerYearMap[interval] ?? 365 * 24;
   const annualizationMethod = `sqrt(${periodsPerYear}) (365d x 24h continuous)`;
 
   const valid = closes.filter((c) => Number.isFinite(c) && c > 0);

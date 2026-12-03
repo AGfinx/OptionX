@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { startPublicDataConnections } from '@/lib/providers/liveDataManager';
 import { useCockpitStore } from '@/state/useCockpitStore';
 import { usePlatformStore } from '@/state/usePlatformStore';
+import type { ChartInterval } from '@/lib/schemas/cockpit';
 import type { OperatingMode, OrderRecord, PlatformFeatureFlags } from '@/server/types/domain';
 import { TelemetryHeader } from '@/components/shell/TelemetryHeader';
 import { SidebarNav, NAV_ITEMS } from '@/components/shell/SidebarNav';
@@ -22,7 +23,7 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const managerRef = useRef<ReturnType<typeof startPublicDataConnections> | null>(null);
   const prevSymbolRef = useRef<string>('');
-  const prevRangeRef = useRef<'15m' | '1h' | '4h'>('1h');
+  const prevRangeRef = useRef<ChartInterval>('1h');
 
   const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
   const chartRange = useCockpitStore((s) => s.layout.chartRange);

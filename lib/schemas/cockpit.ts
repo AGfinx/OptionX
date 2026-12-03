@@ -139,12 +139,39 @@ export type RealizedVolEstimate = {
   status: 'READY' | 'INSUFFICIENT_SAMPLES' | 'UNAVAILABLE';
 };
 
+export type ChartInterval = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
+
+export type ChartMode =
+  | 'price'
+  | 'option-price'
+  | 'implied-volatility'
+  | 'iv-rv-spread'
+  | 'surface-slice';
+
 export type UnderlyingBar = {
   openTimeMs: number;
   closeTimeMs: number;
+  openPrice: number;
+  highPrice: number;
+  lowPrice: number;
   closePrice: number;
+  volume: number;
   label: string;
   rollingRv: number | null;
+};
+
+export type OptionObservationPoint = {
+  timestampMs: number;
+  instrumentName: string;
+  markUsd?: number;
+  bidUsd?: number;
+  askUsd?: number;
+  mark?: number;
+  bid?: number;
+  ask?: number;
+  iv?: number;
+  rv?: number | null;
+  ivRvSpread?: number | null;
 };
 
 export type OrderBookLevel = {
@@ -363,7 +390,7 @@ export type WorkspaceLayoutState = {
   collapsedPanels: Record<string, boolean>;
   widePanels: Record<string, boolean>;
   tableDensity: TableDensity;
-  chartRange: '15m' | '1h' | '4h';
+  chartRange: ChartInterval;
   chartPreset: 'Default' | 'Surface' | 'Coverage' | 'Stress';
   showRvSeries: boolean;
   showSpreadOverlay: boolean;

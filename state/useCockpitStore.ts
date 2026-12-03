@@ -8,6 +8,7 @@ import {
 import type {
   AlertItem,
   AuditEvent,
+  ChartInterval,
   ConnectionState,
   DataSourceName,
   DataViewState,
@@ -16,6 +17,7 @@ import type {
   LiveOptionQuote,
   LiveUnderlyingQuote,
   ModuleId,
+  OptionObservationPoint,
   OrderBookSnapshot,
   PipelineStage,
   ProviderHealthSnapshot,
@@ -309,6 +311,7 @@ export type CockpitStore = {
     BTC: UnderlyingBar[];
     ETH: UnderlyingBar[];
   };
+  optionHistory: Record<string, OptionObservationPoint[]>;
   rvEstimates: {
     BTC: RealizedVolEstimate;
     ETH: RealizedVolEstimate;
@@ -361,7 +364,7 @@ export type CockpitStore = {
   ) => void;
   ingestUnderlyingBars: (
     underlying: 'BTC' | 'ETH',
-    interval: '15m' | '1h' | '4h',
+    interval: ChartInterval,
     bars: UnderlyingBar[]
   ) => void;
   ingestOrderBook: (book: OrderBookSnapshot) => void;
@@ -561,6 +564,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
     BTC: [],
     ETH: [],
   },
+  optionHistory: {},
   rvEstimates: {
     BTC: {
       underlying: 'BTC',
@@ -687,8 +691,35 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
       readOnly: true,
     };
 
+    const nextHistory = { ...state.optionHistory };
+    for (const o of options) {
+      if (o.instrumentName === nextSelected || o.volumeUsd24h) {
+        const rvVal = state.rvEstimates[o.underlying]?.rv ?? null;
+        const spread =
+          o.impliedVolatility !== undefined && rvVal !== null
+            ? o.impliedVolatility - rvVal
+            : null;
+        const pt: OptionObservationPoint = {
+          timestampMs: Date.parse(o.timestamp) || Date.now(),
+          instrumentName: o.instrumentName,
+          markUsd: o.markUsd,
+          bidUsd: o.bidUsd,
+          askUsd: o.askUsd,
+          mark: o.mark,
+          bid: o.bid,
+          ask: o.ask,
+          iv: o.impliedVolatility,
+          rv: rvVal,
+          ivRvSpread: spread,
+        };
+        const prevList = nextHistory[o.instrumentName] ?? [];
+        nextHistory[o.instrumentName] = [...prevList, pt].slice(-300);
+      }
+    }
+
     set({
       options,
+      optionHistory: nextHistory,
       selectedSymbol: nextSelected,
       surfaceGrid,
       surfaceBuildMs: buildMs,
@@ -705,13 +736,37 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
     if (state.isHalted) return;
     const nowIso = new Date().toISOString();
 
-    let updatedAny = false;
+    let updatedOpt: LiveOptionQuote | undefined;
     const nextOptions = state.options.map((opt) => {
       if (opt.instrumentName !== instrumentName) return opt;
-      updatedAny = true;
-      return updater(opt);
+      updatedOpt = updater(opt);
+      return updatedOpt;
     });
-    if (!updatedAny) return;
+    if (!updatedOpt) return;
+
+    const rvVal = state.rvEstimates[updatedOpt.underlying]?.rv ?? null;
+    const spread =
+      updatedOpt.impliedVolatility !== undefined && rvVal !== null
+        ? updatedOpt.impliedVolatility - rvVal
+        : null;
+    const pt: OptionObservationPoint = {
+      timestampMs: Date.parse(updatedOpt.timestamp) || Date.now(),
+      instrumentName: updatedOpt.instrumentName,
+      markUsd: updatedOpt.markUsd,
+      bidUsd: updatedOpt.bidUsd,
+      askUsd: updatedOpt.askUsd,
+      mark: updatedOpt.mark,
+      bid: updatedOpt.bid,
+      ask: updatedOpt.ask,
+      iv: updatedOpt.impliedVolatility,
+      rv: rvVal,
+      ivRvSpread: spread,
+    };
+    const prevList = state.optionHistory[instrumentName] ?? [];
+    const nextHistory = {
+      ...state.optionHistory,
+      [instrumentName]: [...prevList, pt].slice(-300),
+    };
 
     const nextHealth = {
       ...state.providerHealth,
@@ -729,6 +784,7 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
 
     set({
       options: nextOptions,
+      optionHistory: nextHistory,
       providerHealth: nextHealth,
       dataViewState: 'ready',
     });
@@ -768,8 +824,29 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
       },
     };
 
+    const nextBars = { ...state.bars };
+    // Only update the latest real existing kline close/high/low from Binance spot trades; never invent a new OHLC bar from a single ticker
+    if (
+      quote.source === 'binance' &&
+      quote.price !== undefined &&
+      quote.price > 0
+    ) {
+      const list = nextBars[quote.underlying];
+      const last = list[list.length - 1];
+      if (last && Date.now() <= last.closeTimeMs + 60_000) {
+        const updatedLast: UnderlyingBar = {
+          ...last,
+          closePrice: quote.price,
+          highPrice: Math.max(last.highPrice, quote.price),
+          lowPrice: Math.min(last.lowPrice, quote.price),
+        };
+        nextBars[quote.underlying] = [...list.slice(0, -1), updatedLast];
+      }
+    }
+
     set({
       underlyings: nextUnderlyings,
+      bars: nextBars,
       providerHealth: nextHealth,
     });
   },

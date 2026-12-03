@@ -6,6 +6,7 @@ import {
 } from '@/lib/providers/schemas';
 import { computeRealizedVolatilityFromCloses } from '@/lib/calculations';
 import type {
+  ChartInterval,
   ConnectionState,
   LiveUnderlyingQuote,
   PublicTradeRecord,
@@ -19,8 +20,8 @@ export const BINANCE_STALE_AFTER_MS = 8_000;
 
 export async function fetchBinanceKlines(
   underlying: 'BTC' | 'ETH',
-  interval: '15m' | '1h' | '4h' = '1h',
-  limit = 48
+  interval: ChartInterval = '1h',
+  limit = 120
 ): Promise<UnderlyingBar[]> {
   const symbol = underlying === 'BTC' ? 'BTCUSDT' : 'ETHUSDT';
   const res = await fetch(
@@ -42,9 +43,22 @@ export async function fetchBinanceKlines(
   for (let i = 0; i < parsed.data.length; i++) {
     const row = parsed.data[i]!;
     const openTimeMs = row[0];
+    const openPrice = Number(row[1]);
+    const highPrice = Number(row[2]);
+    const lowPrice = Number(row[3]);
     const closePrice = Number(row[4]);
+    const volume = Number(row[5]);
     const closeTimeMs = row[6];
-    if (!Number.isFinite(closePrice) || closePrice <= 0) continue;
+    if (
+      !Number.isFinite(openPrice) ||
+      !Number.isFinite(highPrice) ||
+      !Number.isFinite(lowPrice) ||
+      !Number.isFinite(closePrice) ||
+      !Number.isFinite(volume) ||
+      closePrice <= 0
+    ) {
+      continue;
+    }
 
     closes.push(closePrice);
     const windowCloses = closes.slice(Math.max(0, closes.length - (windowSize + 1)));
@@ -57,14 +71,18 @@ export async function fetchBinanceKlines(
 
     const d = new Date(openTimeMs);
     const label =
-      interval === '4h'
+      interval === '4h' || interval === '1d'
         ? `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}h`
         : `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 
     bars.push({
       openTimeMs,
       closeTimeMs,
+      openPrice,
+      highPrice,
+      lowPrice,
       closePrice,
+      volume,
       label,
       rollingRv: rvEst.rv,
     });

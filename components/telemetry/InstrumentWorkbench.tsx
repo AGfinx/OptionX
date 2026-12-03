@@ -1,8 +1,17 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Layers, ShieldAlert } from 'lucide-react';
+import {
+  adaptImpliedVolatilitySeries,
+  adaptIvRvSpreadSeries,
+  adaptOptionPriceSeries,
+  adaptSurfaceSliceSeries,
+  adaptUnderlyingPriceSeries,
+  buildChartMarkers,
+} from '@/lib/charts/seriesAdapters';
 import {
   formatNumber,
   formatPct,
@@ -10,30 +19,53 @@ import {
   formatTimestampTime,
   formatUsd,
 } from '@/lib/formatters';
+import type { ChartMode } from '@/lib/schemas/cockpit';
 import type { OrderRecord } from '@/server/types/domain';
 import { useCockpitStore } from '@/state/useCockpitStore';
 import { usePlatformStore } from '@/state/usePlatformStore';
+import type { ChartFeedStatus } from '@/components/charts/ChartDataStatus';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
+
+const TradingChart = dynamic(
+  () => import('@/components/charts/TradingChart').then((m) => m.TradingChart),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[380px] rounded border border-[var(--border)] bg-[var(--bg-base)] flex items-center justify-center text-xs font-mono-num text-[var(--text-muted)]">
+        Loading Interactive Financial Chart...
+      </div>
+    ),
+  }
+);
 
 type WorkbenchTab = 'chart' | 'slice' | 'ladder' | 'activity' | 'oms';
 
 export function InstrumentWorkbench() {
   const router = useRouter();
   const [tab, setTab] = useState<WorkbenchTab>('chart');
+  const [chartMode, setChartMode] = useState<ChartMode>('price');
 
   const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
   const options = useCockpitStore((s) => s.options);
   const underlyings = useCockpitStore((s) => s.underlyings);
   const bars = useCockpitStore((s) => s.bars);
+  const optionHistory = useCockpitStore((s) => s.optionHistory);
   const rvEstimates = useCockpitStore((s) => s.rvEstimates);
   const orderBook = useCockpitStore((s) => s.orderBook);
   const publicTrades = useCockpitStore((s) => s.publicTrades);
+  const surfaceGrid = useCockpitStore((s) => s.surfaceGrid);
+  const surfaceUpdatedAt = useCockpitStore((s) => s.surfaceUpdatedAt);
+  const alerts = useCockpitStore((s) => s.alerts);
+  const providerHealth = useCockpitStore((s) => s.providerHealth);
   const layout = useCockpitStore((s) => s.layout);
   const updateChartSettings = useCockpitStore((s) => s.updateChartSettings);
+  const setAlertDrawerOpen = useCockpitStore((s) => s.setAlertDrawerOpen);
 
   const operatingMode = usePlatformStore((s) => s.operatingMode);
+  const modeLabel = usePlatformStore((s) => s.modeLabel);
   const authenticated = usePlatformStore((s) => s.authenticated);
   const orders = usePlatformStore((s) => s.orders);
+  const fills = usePlatformStore((s) => s.fills);
   const strategies = usePlatformStore((s) => s.strategies);
   const submitOrderToBackend = usePlatformStore((s) => s.submitOrderToBackend);
   const approveOrder = usePlatformStore((s) => s.approveOrder);
@@ -56,11 +88,15 @@ export function InstrumentWorkbench() {
   );
 
   const underlying = selectedOption?.underlying ?? 'BTC';
-  const historyBars = bars[underlying] ?? [];
+  const historyBars = useMemo(() => bars[underlying] ?? [], [bars, underlying]);
   const rvEst = rvEstimates[underlying];
-  const liveSpot =
-    (underlying === 'BTC' ? underlyings.BTC?.price : underlyings.ETH?.price) ??
-    selectedOption?.forwardPrice;
+  const liveQuote = underlying === 'BTC' ? underlyings.BTC : underlyings.ETH;
+  const liveSpot = liveQuote?.price ?? selectedOption?.forwardPrice;
+  const obsSeries = useMemo(
+    () =>
+      selectedOption ? optionHistory[selectedOption.instrumentName] ?? [] : [],
+    [optionHistory, selectedOption]
+  );
 
   const sameExpirySlice = useMemo(() => {
     if (!selectedOption) return [];
@@ -76,6 +112,144 @@ export function InstrumentWorkbench() {
       .slice(0, 12);
   }, [options, selectedOption]);
 
+  // Adapt real market series for TradingChart based on selected ChartMode
+  const adaptedChart = useMemo(() => {
+    if (chartMode === 'price') {
+      const p = adaptUnderlyingPriceSeries({
+        bars: historyBars,
+        liveQuote,
+      });
+      return {
+        symbol: `${underlying}USDT`,
+        source: 'Binance Public OHLCV',
+        candles: p.candles,
+        volume: p.volume,
+        lines: p.lines,
+        statusNote: p.statusNote,
+      };
+    }
+
+    if (chartMode === 'option-price') {
+      const op = adaptOptionPriceSeries({
+        observations: obsSeries,
+        currentOption: selectedOption,
+      });
+      return {
+        symbol: selectedOption?.instrumentName ?? underlying,
+        source: 'Deribit Public Ticker',
+        candles: [],
+        volume: [],
+        lines: op.lines,
+        statusNote:
+          op.missingNotes.length > 0
+            ? op.missingNotes.join(' · ')
+            : `Live Deribit quote observations (${obsSeries.length})`,
+      };
+    }
+
+    if (chartMode === 'implied-volatility') {
+      const iv = adaptImpliedVolatilitySeries({
+        observations: obsSeries,
+        bars: historyBars,
+        rvEstimate: rvEst,
+      });
+      return {
+        symbol: selectedOption?.instrumentName ?? underlying,
+        source: 'Deribit IV + Binance RV',
+        candles: [],
+        volume: [],
+        lines: iv.lines,
+        statusNote: iv.notes,
+      };
+    }
+
+    if (chartMode === 'iv-rv-spread') {
+      const sp = adaptIvRvSpreadSeries({
+        observations: obsSeries,
+        rvEstimate: rvEst,
+      });
+      return {
+        symbol: selectedOption?.instrumentName ?? underlying,
+        source: 'Deribit IV - Binance RV',
+        candles: [],
+        volume: [],
+        lines: sp.lines,
+        statusNote: sp.notes,
+      };
+    }
+
+    // surface-slice
+    const sl = adaptSurfaceSliceSeries({
+      grid: surfaceGrid,
+      targetMaturityYears: selectedOption?.maturityYears ?? 0.1,
+    });
+    return {
+      symbol: `${underlying} Surface Slice (${selectedOption?.expiry ?? 'ATM'})`,
+      source: 'Deribit Surface Observations',
+      candles: [],
+      volume: [],
+      lines: sl.lines,
+      statusNote: `Observed ${sl.observedCount} · Interpolated ${sl.interpolatedCount} · Extrapolated ${sl.extrapolatedCount} · Missing ${sl.missingCount}`,
+    };
+  }, [
+    chartMode,
+    historyBars,
+    liveQuote,
+    obsSeries,
+    rvEst,
+    selectedOption,
+    surfaceGrid,
+    underlying,
+  ]);
+
+  const chartStatus: ChartFeedStatus = useMemo(() => {
+    const activeHealth =
+      chartMode === 'price' ? providerHealth.binance : providerHealth.deribit;
+    if (activeHealth.state === 'error') return 'error';
+    if (activeHealth.state === 'stale') return 'stale';
+    if (activeHealth.state === 'reconnecting') return 'reconnecting';
+    if (activeHealth.state === 'disconnected') return 'unavailable';
+    if (
+      adaptedChart.candles.length === 0 &&
+      adaptedChart.lines.every((l) => l.data.length === 0)
+    ) {
+      return 'unavailable';
+    }
+    return 'live';
+  }, [adaptedChart, chartMode, providerHealth]);
+
+  const chartMarkers = useMemo(() => {
+    if (chartMode === 'surface-slice') return [];
+    const firstT =
+      adaptedChart.candles[0]?.time ?? adaptedChart.lines[0]?.data[0]?.time;
+    const lastT =
+      adaptedChart.candles[adaptedChart.candles.length - 1]?.time ??
+      adaptedChart.lines[0]?.data[adaptedChart.lines[0].data.length - 1]?.time;
+    return buildChartMarkers({
+      selectedSymbol: selectedOption?.instrumentName ?? '',
+      operatingMode,
+      publicTrades,
+      paperFills: fills,
+      strategies,
+      alerts,
+      surfaceUpdatedAt,
+      seriesTimeRange:
+        firstT !== undefined && lastT !== undefined
+          ? { min: firstT, max: lastT }
+          : undefined,
+    });
+  }, [
+    adaptedChart,
+    alerts,
+    chartMode,
+    fills,
+    operatingMode,
+    publicTrades,
+    selectedOption,
+    strategies,
+    surfaceUpdatedAt,
+  ]);
+
   if (!selectedOption) {
     return (
       <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-4 text-xs text-[var(--text-muted)]">
@@ -88,34 +262,6 @@ export function InstrumentWorkbench() {
     selectedOption.impliedVolatility !== undefined && rvEst.rv !== null
       ? selectedOption.impliedVolatility - rvEst.rv
       : null;
-
-  const closes = historyBars.map((b) => b.closePrice);
-  const minP = closes.length ? Math.min(...closes) * 0.998 : 0;
-  const maxP = closes.length ? Math.max(...closes) * 1.002 : 1;
-  const spanP = Math.max(maxP - minP, 1);
-
-  const rvPoints = historyBars
-    .map((b, i) => ({ idx: i, rv: b.rollingRv }))
-    .filter((x): x is { idx: number; rv: number } => x.rv !== null);
-  const minRv = rvPoints.length ? Math.min(...rvPoints.map((r) => r.rv)) - 0.02 : 0.2;
-  const maxRv = rvPoints.length ? Math.max(...rvPoints.map((r) => r.rv)) + 0.02 : 1.0;
-  const spanRv = Math.max(maxRv - minRv, 0.05);
-
-  const priceLine = historyBars
-    .map((b, i) => {
-      const x = (i / Math.max(historyBars.length - 1, 1)) * 550 + 44;
-      const y = 148 - ((b.closePrice - minP) / spanP) * 124;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-
-  const rvLine = rvPoints
-    .map((pt) => {
-      const x = (pt.idx / Math.max(historyBars.length - 1, 1)) * 550 + 44;
-      const y = 148 - ((pt.rv - minRv) / spanRv) * 124;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
 
   const filteredTrades = publicTrades.filter(
     (t) =>
@@ -260,7 +406,7 @@ export function InstrumentWorkbench() {
         >
           {(
             [
-              { id: 'chart', label: 'Spot & Derived RV Chart' },
+              { id: 'chart', label: 'Interactive Market Chart' },
               { id: 'slice', label: 'Deribit Strike Slice' },
               { id: 'ladder', label: 'Deribit Order Book (Read-Only)' },
               { id: 'activity', label: 'Live Public Trades' },
@@ -283,92 +429,37 @@ export function InstrumentWorkbench() {
             </button>
           ))}
         </div>
-
-        {tab === 'chart' && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            {(['15m', '1h', '4h'] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => updateChartSettings({ chartRange: r })}
-                className={`rounded border px-1.5 py-0.5 font-mono-num ${
-                  layout.chartRange === r
-                    ? 'border-[var(--cyan-hyperiv)] text-[var(--cyan-hyperiv)] bg-[var(--cyan-muted)]'
-                    : 'border-[var(--border)] text-[var(--text-muted)]'
-                }`}
-              >
-                {r}
-              </button>
-            ))}
-            <label className="inline-flex items-center gap-1 ml-1 text-[var(--text-muted)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={layout.showRvSeries}
-                onChange={(e) => updateChartSettings({ showRvSeries: e.target.checked })}
-                className="accent-[var(--cyan-hyperiv)]"
-              />
-              <span>Show Rolling RV</span>
-            </label>
-          </div>
-        )}
       </div>
 
       {/* Tab Content */}
       {tab === 'chart' && (
-        <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="text-[var(--text-muted)]">
-              Binance {underlying}USDT ({layout.chartRange} klines) —{' '}
-              <span className="text-[var(--cyan-hyperiv)]">
-                Cyan: Spot {liveSpot ? formatUsd(liveSpot) : '--'}
-              </span>
-              {layout.showRvSeries && (
-                <span className="text-[var(--amber-warning)] ml-2">
-                  Amber: Derived RV ({rvEst.rv !== null ? formatPct(rvEst.rv) : 'N/A'})
-                </span>
-              )}
-            </span>
-            <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
-              {rvEst.windowLength} · {rvEst.sampleCount} samples · {rvEst.annualizationMethod}
-            </span>
-          </div>
-
-          {historyBars.length === 0 ? (
-            <div className="h-44 flex items-center justify-center text-xs text-[var(--text-muted)] font-mono-num">
-              Loading real Binance historical klines for {underlying}USDT...
-            </div>
-          ) : (
-            <svg
-              viewBox="0 0 610 170"
-              className="w-full h-44"
-              role="img"
-              aria-label={`Binance ${underlying}USDT historical price and derived realized volatility chart`}
-            >
-              {[0, 1, 2, 3].map((idx) => {
-                const y = 24 + idx * 41;
-                const val = maxP - (idx / 3) * spanP;
-                return (
-                  <g key={idx}>
-                    <line x1="44" y1={y} x2="594" y2={y} stroke="#21262D" strokeWidth="1" />
-                    <text x="2" y={y + 3} fill="#8B949E" fontSize="9" fontFamily="monospace">
-                      {val.toFixed(0)}
-                    </text>
-                  </g>
-                );
-              })}
-              <polyline fill="none" stroke="#00E5FF" strokeWidth="2" points={priceLine} />
-              {layout.showRvSeries && rvPoints.length > 1 && (
-                <polyline
-                  fill="none"
-                  stroke="#FFB300"
-                  strokeWidth="1.6"
-                  strokeDasharray="4 3"
-                  points={rvLine}
-                />
-              )}
-            </svg>
-          )}
-        </div>
+        <TradingChart
+          symbol={adaptedChart.symbol}
+          mode={chartMode}
+          interval={layout.chartRange}
+          source={adaptedChart.source}
+          operatingModeLabel={modeLabel}
+          candles={adaptedChart.candles}
+          volume={adaptedChart.volume}
+          lines={adaptedChart.lines}
+          markers={chartMarkers}
+          status={chartStatus}
+          statusNote={adaptedChart.statusNote}
+          lastUpdated={
+            chartMode === 'price'
+              ? providerHealth.binance.lastReceivedAt ?? undefined
+              : selectedOption.timestamp
+          }
+          openInterest={selectedOption.openInterest}
+          volume24h={selectedOption.volume24h}
+          onIntervalChange={(iv) => updateChartSettings({ chartRange: iv })}
+          onModeChange={(m) => setChartMode(m)}
+          onMarkerSelect={(m) => {
+            if (m.severity === 'critical' || m.severity === 'warning') {
+              setAlertDrawerOpen(true);
+            }
+          }}
+        />
       )}
 
       {tab === 'slice' && (
@@ -634,33 +725,6 @@ export function InstrumentWorkbench() {
           {lastOrderResult?.error && (
             <div className="rounded border border-[var(--red-risk)]/60 bg-[var(--red-muted)] px-3 py-1.5 text-[11px] font-mono-num text-[var(--red-risk)]">
               {lastOrderResult.error}
-            </div>
-          )}
-
-          {lastOrderResult?.order?.riskCheckResult && (
-            <div className="rounded border border-[var(--border)] bg-[var(--bg-panel)] p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between font-mono-num text-[11px]">
-                <span>
-                  Pre-Trade Risk Result for {lastOrderResult.order.orderId} ({lastOrderResult.order.status})
-                </span>
-                <StatusBadge
-                  label={lastOrderResult.order.riskCheckResult.approved ? 'RISK APPROVED' : 'RISK BLOCKED'}
-                  tone={lastOrderResult.order.riskCheckResult.approved ? 'normal' : 'breach'}
-                  compact
-                />
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[10px] font-mono-num">
-                {lastOrderResult.order.riskCheckResult.checks
-                  .filter((c) => c.status !== 'pass')
-                  .map((c) => (
-                    <div
-                      key={c.name}
-                      className="rounded border border-[var(--red-risk)]/40 bg-[var(--red-muted)] px-2 py-1"
-                    >
-                      <strong>{c.name}:</strong> {c.reason ?? c.status}
-                    </div>
-                  ))}
-              </div>
             </div>
           )}
 
