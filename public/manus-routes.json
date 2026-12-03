@@ -1,0 +1,42 @@
+{
+  "app": "HyperIV Trading Cockpit",
+  "mode": "simulated-research-only",
+  "routes": [
+    {
+      "path": "/",
+      "name": "Dashboard / Trading Cockpit",
+      "module": "dashboard",
+      "shortcut": "1"
+    },
+    {
+      "path": "/hyperiv",
+      "name": "Volatility Surface Studio",
+      "module": "hyperiv",
+      "shortcut": "2"
+    },
+    {
+      "path": "/ophr",
+      "name": "Multi-Agent Trading Engine",
+      "module": "ophr",
+      "shortcut": "3"
+    },
+    {
+      "path": "/pricing",
+      "name": "Pricing and Arbitrage Analytics",
+      "module": "pricing",
+      "shortcut": "4"
+    },
+    {
+      "path": "/risk",
+      "name": "Portfolio Margin and Risk Management",
+      "module": "risk",
+      "shortcut": "5"
+    },
+    {
+      "path": "/diagnostics",
+      "name": "Infrastructure and Audit Telemetry",
+      "module": "diagnostics",
+      "shortcut": "6"
+    }
+  ]
+}

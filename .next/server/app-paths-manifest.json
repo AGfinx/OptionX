@@ -1,0 +1,9 @@
+{
+  "/_not-found/page": "app/_not-found/page.js",
+  "/hyperiv/page": "app/hyperiv/page.js",
+  "/ophr/page": "app/ophr/page.js",
+  "/page": "app/page.js",
+  "/diagnostics/page": "app/diagnostics/page.js",
+  "/pricing/page": "app/pricing/page.js",
+  "/risk/page": "app/risk/page.js"
+}
