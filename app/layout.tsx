@@ -4,9 +4,9 @@ import './globals.css';
 import { CockpitShell } from '@/components/shell/CockpitShell';
 
 export const metadata: Metadata = {
-  title: 'HyperIV Trading Cockpit — Simulated Volatility Arbitrage & AI Option Pricing',
+  title: 'OptionX — Simulated Volatility Arbitrage & AI Option Pricing Cockpit',
   description:
-    'Institutional-grade simulated & research-only frontend for HyperIV 3D volatility surfaces, OPHR multi-agent hedging, pricing arbitrage analytics, and stress margin monitoring.',
+    'Institutional-grade simulated & research-only frontend on OptionX for HyperIV 3D volatility surfaces, OPHR multi-agent hedging, pricing arbitrage analytics, and stress margin monitoring.',
 };
 
 export default function RootLayout({

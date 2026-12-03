@@ -1,9 +1,9 @@
 {
-  "name": "hyperiv-cockpit",
+  "name": "optionx",
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@9.10.0",
-  "description": "HyperIV Trading Cockpit — Simulated Research-Only Institutional AI Option-Pricing & Volatility-Arbitrage Frontend",
+  "description": "OptionX — Simulated Research-Only Institutional AI Option-Pricing & Volatility-Arbitrage Platform",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

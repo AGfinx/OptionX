@@ -1,4 +1,4 @@
-# HyperIV Commercial Platform — Deployment, Operations & Compliance Guide
+# OptionX Commercial Platform — Deployment, Operations & Compliance Guide
 
 ## 1. Environments & URLs
 - **Development:** `http://localhost:3000` (API `/api`, SSE `/api/stream`)

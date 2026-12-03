@@ -64,7 +64,7 @@ function createInitialState(): PlatformState {
       'org-hyperiv-alpha',
       {
         orgId: 'org-hyperiv-alpha',
-        name: 'HyperIV Alpha Desk',
+        name: 'OptionX Alpha Desk',
         tier: 'INSTITUTIONAL',
         liveTradingAllowlisted: true,
         billingStatus: 'ACTIVE_TRIAL',

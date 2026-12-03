@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Content-Disposition': `attachment; filename="hyperiv-audit-${user.orgId}.json"`,
+          'Content-Disposition': `attachment; filename="optionx-audit-${user.orgId}.json"`,
         },
       }
     );

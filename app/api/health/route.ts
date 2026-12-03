@@ -5,7 +5,7 @@ export async function GET() {
   const mode = getRuntimeModeSnapshot();
   return NextResponse.json({
     status: 'ok',
-    service: 'hyperiv-cockpit-gateway',
+    service: 'optionx-cockpit-gateway',
     operatingMode: mode.operatingMode,
     timestamp: new Date().toISOString(),
   });
