@@ -3,124 +3,146 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCockpitStore } from '@/state/useCockpitStore';
 import { KillSwitchDialog } from '@/components/shell/KillSwitchDialog';
-import { ActionChecklistModal } from '@/components/shell/Overlays';
 import { DashboardView } from '@/components/telemetry/DashboardView';
-import { RiskView } from '@/components/risk/RiskView';
-import { PricingView } from '@/components/pricing/PricingView';
-import { OphrView } from '@/components/agents/OphrView';
-import { DiagnosticsView } from '@/components/diagnostics/DiagnosticsView';
 import { HyperIvStudioView } from '@/components/surfaces/HyperIvStudioView';
+import { OphrView } from '@/components/agents/OphrView';
+import { PricingView } from '@/components/pricing/PricingView';
+import { RiskView } from '@/components/risk/RiskView';
+import { DiagnosticsView } from '@/components/diagnostics/DiagnosticsView';
+import type { LiveOptionQuote } from '@/lib/schemas/cockpit';
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({
-    push: vi.fn(),
-  }),
+  useRouter: () => ({ push: vi.fn() }),
   usePathname: () => '/',
 }));
 
-describe('HyperIV Trading Cockpit UI flows', () => {
+const SAMPLE_OPTION: LiveOptionQuote = {
+  source: 'deribit',
+  instrumentName: 'BTC-25DEC26-53000-C',
+  underlying: 'BTC',
+  optionType: 'call',
+  strike: 53000,
+  expiry: '25DEC26',
+  expirationTimestamp: Date.now() + 22 * 24 * 3600 * 1000,
+  maturityYears: 22 / 365,
+  forwardPrice: 53100,
+  logMoneyness: -0.0019,
+  bid: 0.048,
+  ask: 0.05,
+  mark: 0.049,
+  markUsd: 2601.9,
+  impliedVolatility: 0.625,
+  delta: 0.52,
+  gamma: 0.000048,
+  theta: -55.4,
+  vega: 51.2,
+  openInterest: 420,
+  volume24h: 32,
+  volumeUsd24h: 83000,
+  bidAskSpreadBps: 40.8,
+  timestamp: new Date().toISOString(),
+  freshness: {
+    source: 'deribit',
+    receivedAt: new Date().toISOString(),
+    ageMs: 40,
+    staleAfterMs: 10000,
+    state: 'connected',
+  },
+};
+
+describe('HyperIV Real Public Data UI Flows', () => {
   beforeEach(() => {
     useCockpitStore.setState({
-      selectedSymbol: 'BTC-30DEC26-100K',
+      options: [],
+      selectedSymbol: '',
       isHalted: false,
       killSwitchDialogOpen: false,
       dataViewState: 'ready',
-      actionModal: {
-        open: false,
-        actionType: 'SIMULATE_HEDGE',
-        symbol: 'BTC-30DEC26-100K',
-      },
+      hypotheticalContracts: [],
+      alerts: [],
+      auditEvents: [],
     });
+    useCockpitStore.getState().ingestInitialOptions([SAMPLE_OPTION]);
+    useCockpitStore.getState().ingestUnderlyingQuote(
+      {
+        source: 'binance',
+        symbol: 'BTCUSDT',
+        underlying: 'BTC',
+        price: 53050,
+        timestamp: new Date().toISOString(),
+        freshness: {
+          source: 'binance',
+          receivedAt: new Date().toISOString(),
+          ageMs: 10,
+          staleAfterMs: 8000,
+          state: 'connected',
+        },
+      },
+      12
+    );
   });
 
-  it('renders Dashboard with BTC-30DEC26-100K and propagates selection', () => {
+  it('displays live Deribit contract and honest PORTFOLIO ACCOUNT DATA NOT CONNECTED on Dashboard', () => {
     render(<DashboardView />);
-    expect(
-      screen.getByText(/Trading Cockpit — Multi-Asset Volatility Arbitrage Overview/i)
-    ).toBeInTheDocument();
-    expect(screen.getAllByText('BTC-30DEC26-100K').length).toBeGreaterThan(0);
-
-    const ethCell = screen.getByText('ETH-30DEC26-3600');
-    fireEvent.click(ethCell);
-    expect(useCockpitStore.getState().selectedSymbol).toBe('ETH-30DEC26-3600');
+    expect(screen.getAllByText('BTC-25DEC26-53000-C').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('PORTFOLIO ACCOUNT DATA NOT CONNECTED').length).toBeGreaterThan(0);
   });
 
-  it('requires deliberate confirmation for Kill Switch and writes simulated audit event', () => {
-    useCockpitStore.setState({ killSwitchDialogOpen: true });
-    render(<KillSwitchDialog />);
-
-    const submitBtn = screen.getByRole('button', { name: /ENGAGE HALTED STATE/i });
-    expect(submitBtn).toBeDisabled();
-
-    const checkbox = screen.getByRole('checkbox');
-    fireEvent.click(checkbox);
-    const input = screen.getByPlaceholderText('HALT');
-    fireEvent.change(input, { target: { value: 'HALT' } });
-
-    expect(submitBtn).toBeEnabled();
-    fireEvent.click(submitBtn);
-
-    const state = useCockpitStore.getState();
-    expect(state.isHalted).toBe(true);
-    expect(state.risk.thresholdState).toBe('halted');
-    expect(state.auditEvents[0]?.category).toBe('KILL_SWITCH');
+  it('marks surface as OBSERVED / INTERPOLATED MARKET IV and neural 9-ref as UNAVAILABLE', () => {
+    render(<HyperIvStudioView />);
+    expect(screen.getAllByText(/OBSERVED \/ INTERPOLATED MARKET IV/i).length).toBeGreaterThan(0);
+    expect(screen.getByText('9-REF CALIBRATION UNAVAILABLE')).toBeInTheDocument();
   });
 
-  it('verifies 6-item validation checklist before confirming simulated hedge', () => {
-    useCockpitStore.setState({
-      actionModal: {
-        open: true,
-        actionType: 'SIMULATE_HEDGE',
-        symbol: 'BTC-30DEC26-100K',
-      },
-    });
-    render(<ActionChecklistModal />);
-
-    expect(screen.getByText(/Pre-Action Validation Checklist/i)).toBeInTheDocument();
-    expect(screen.getByText('Feed connected')).toBeInTheDocument();
-    expect(screen.getByText('Surface fresh')).toBeInTheDocument();
-    expect(screen.getByText('Action simulation-only')).toBeInTheDocument();
-
-    const confirmBtn = screen.getByRole('button', {
-      name: /Confirm Simulation & Write Audit/i,
-    });
-    fireEvent.click(confirmBtn);
-
-    const state = useCockpitStore.getState();
-    expect(state.actionModal.open).toBe(false);
-    expect(state.auditEvents[0]?.category).toBe('SIM_HEDGE');
-    expect(state.auditEvents[0]?.simulationOnly).toBe(true);
+  it('marks OPHR agents and PnL waterfall as UNAVAILABLE without fake values', () => {
+    render(<OphrView />);
+    expect(screen.getAllByText(/UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE/i).length).toBeGreaterThan(0);
   });
 
-  it('renders Pricing and Risk modules with required formulas and labels', () => {
-    const { unmount } = render(<PricingView />);
+  it('computes real BSM and marks LSTM/PINN/HyperIV as NOT CONNECTED in Pricing', () => {
+    render(<PricingView />);
     expect(screen.getByText('Black-Scholes (BSM)')).toBeInTheDocument();
-    expect(screen.getByText('Universal LSTM')).toBeInTheDocument();
-    expect(screen.getByText('PINN')).toBeInTheDocument();
-    expect(screen.getByText('HyperIV')).toBeInTheDocument();
-    unmount();
-
-    render(<RiskView />);
-    expect(
-      screen.getByText(/ML = min\(L\(X, sigma\)\) across all scenarios/i)
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Maintenance Margin = \|ML\| \+ Contingency/i)).toBeInTheDocument();
+    expect(screen.getAllByText('NOT CONNECTED').length).toBeGreaterThanOrEqual(3);
   });
 
-  it('renders HyperIV, OPHR, and Diagnostics views with required contexts', () => {
-    const { unmount: u1 } = render(<HyperIvStudioView />);
-    expect(screen.getByText('9-Reference Set Embedding Network')).toBeInTheDocument();
-    expect(screen.getAllByText('9/9 REFERENCES').length).toBeGreaterThan(0);
-    u1();
+  it('supports hypothetical BSM stress matrix and shows NOT ACCOUNT MARGIN', () => {
+    render(<RiskView />);
+    expect(screen.getAllByText('PORTFOLIO ACCOUNT DATA NOT CONNECTED').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/HYPOTHETICAL POSITION STRESS — NOT ACCOUNT MARGIN/i).length).toBeGreaterThan(0);
 
-    const { unmount: u2 } = render(<OphrView />);
-    expect(screen.getByText(/Learning Context: n=12 n-step TD learning/i)).toBeInTheDocument();
-    expect(screen.getByText(/Learning Context: 1-step TD learning/i)).toBeInTheDocument();
-    expect(screen.getByText(/Reconciled PnL Attribution Waterfall/i)).toBeInTheDocument();
-    u2();
+    fireEvent.click(screen.getByRole('button', { name: /Add Hypothetical Leg/i }));
+    expect(useCockpitStore.getState().hypotheticalContracts).toHaveLength(1);
+  });
+
+  it('tracks provider reconnect, stale aging, validation errors, and stream freeze', () => {
+    const store = useCockpitStore.getState();
+    store.recordProviderReconnect('deribit');
+    store.recordProviderValidationError('binance', 'Test invalid payload');
+    store.updateProviderStatus('deribit', 'reconnecting', 'Socket closed');
+
+    expect(useCockpitStore.getState().providerHealth.deribit.reconnectCount).toBe(1);
+    expect(useCockpitStore.getState().providerHealth.binance.validationErrorCount).toBe(1);
+
+    // Simulate stale age > 10s
+    const oldTs = new Date(Date.now() - 15_000).toISOString();
+    useCockpitStore.setState((s) => ({
+      providerHealth: {
+        ...s.providerHealth,
+        deribit: { ...s.providerHealth.deribit, state: 'connected', lastReceivedAt: oldTs },
+      },
+    }));
+    useCockpitStore.getState().tickFreshnessAges();
+    expect(useCockpitStore.getState().providerHealth.deribit.state).toBe('stale');
 
     render(<DiagnosticsView />);
-    expect(screen.getByText(/Six-Stage Signal & Simulated Execution Pipeline/i)).toBeInTheDocument();
-    expect(screen.getByText(/Product Roadmap State Controls/i)).toBeInTheDocument();
+    expect(screen.getByText(/Live Public Provider Health & Freshness Telemetry/i)).toBeInTheDocument();
+
+    // Test local stream freeze dialog
+    useCockpitStore.setState({ killSwitchDialogOpen: true });
+    render(<KillSwitchDialog />);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.change(screen.getByPlaceholderText('HALT'), { target: { value: 'HALT' } });
+    fireEvent.click(screen.getByRole('button', { name: /ENGAGE HALTED STATE/i }));
+    expect(useCockpitStore.getState().isHalted).toBe(true);
   });
 });

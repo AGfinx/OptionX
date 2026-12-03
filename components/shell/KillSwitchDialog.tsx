@@ -3,15 +3,19 @@
 import React, { useState } from 'react';
 import { OctagonX, ShieldAlert, X } from 'lucide-react';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
 
 export function KillSwitchDialog() {
   const open = useCockpitStore((s) => s.killSwitchDialogOpen);
   const setOpen = useCockpitStore((s) => s.setKillSwitchDialogOpen);
   const triggerKillSwitch = useCockpitStore((s) => s.triggerKillSwitch);
+  const authenticated = usePlatformStore((s) => s.authenticated);
+  const haltSystemServer = usePlatformStore((s) => s.haltSystemServer);
 
   const [confirmText, setConfirmText] = useState('');
   const [ackChecked, setAckChecked] = useState(false);
-  const [reason, setReason] = useState('Manual circuit-breaker drill / risk preservation');
+  const [reason, setReason] = useState('Operator emergency kill switch');
+  const [serverError, setServerError] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -20,13 +24,28 @@ export function KillSwitchDialog() {
   const handleClose = () => {
     setConfirmText('');
     setAckChecked(false);
+    setServerError(null);
     setOpen(false);
   };
 
-  const handleConfirm = (e: React.FormEvent) => {
+  const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canConfirm) return;
-    triggerKillSwitch(reason.trim() || 'Manual operator confirmation');
+    const cleanReason = reason.trim() || 'Manual operator confirmation';
+    setServerError(null);
+
+    if (authenticated) {
+      const ok = await haltSystemServer(cleanReason);
+      if (!ok) {
+        setServerError(
+          usePlatformStore.getState().lastApiError ??
+            'Server denied global halt (requires RISK_MANAGER or ADMIN role)'
+        );
+        return;
+      }
+    }
+
+    triggerKillSwitch(cleanReason);
     setConfirmText('');
     setAckChecked(false);
   };
@@ -43,7 +62,7 @@ export function KillSwitchDialog() {
           <div className="flex items-center gap-2 text-[var(--red-risk)]">
             <OctagonX className="h-5 w-5" aria-hidden="true" />
             <h2 id="kill-switch-title" className="text-sm font-bold uppercase tracking-wider">
-              Master Circuit Breaker — Deliberate Confirmation
+              Global System Kill Switch — Deliberate Confirmation
             </h2>
           </div>
           <button
@@ -57,22 +76,29 @@ export function KillSwitchDialog() {
         </header>
 
         <form onSubmit={handleConfirm} className="p-4 space-y-3 text-xs">
+          {serverError && (
+            <div className="rounded border border-[var(--red-risk)] bg-[var(--red-muted)] px-3 py-1.5 text-[var(--red-risk)] font-mono-num">
+              {serverError}
+            </div>
+          )}
+
           <div className="rounded border border-[var(--red-risk)]/40 bg-[var(--bg-base)] p-3 space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-[var(--red-risk)]">
               <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-              <span>Explicit Simulated Effect</span>
+              <span>Explicit System Halt Effect</span>
             </div>
             <ul className="list-disc pl-5 space-y-1 text-[var(--text-primary)]">
-              <li>Transitions cockpit circuit breaker immediately to <strong>HALTED</strong>.</li>
-              <li>Blocks all simulated OP-Agent volatility timing, HR-Agent dynamic delta hedges, and C++/Rust routing previews.</li>
-              <li>Writes a permanent <code>KILL_SWITCH</code> entry to the simulated audit event log.</li>
-              <li><strong>Simulation Only:</strong> No real exchange orders or live liquidations are executed.</li>
+              <li>
+                Routes the platform into <strong>SYSTEM HALTED</strong> mode on the server (when signed in with Risk Manager / Admin permission) and pauses local stream ingestion.
+              </li>
+              <li>Halts all active strategies and blocks all new paper or live order submissions.</li>
+              <li>Appends an immutable <code>GLOBAL_KILL_SWITCH</code> SHA-256 audit event.</li>
             </ul>
           </div>
 
           <div className="space-y-1">
             <label htmlFor="kill-reason" className="block text-[11px] font-medium text-[var(--text-muted)]">
-              Circuit-Breaker Trigger Reason
+              Halt Reason
             </label>
             <input
               id="kill-reason"
@@ -91,7 +117,7 @@ export function KillSwitchDialog() {
               className="mt-0.5 accent-[var(--red-risk)]"
             />
             <span>
-              I confirm this deliberate Master Circuit Breaker action to halt all simulated execution pipelines.
+              I confirm engaging the global system kill switch to halt strategies and orders.
             </span>
           </label>
 

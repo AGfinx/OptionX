@@ -4,14 +4,12 @@ import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Check, RotateCcw } from 'lucide-react';
 import {
-  formatNumber,
   formatPct,
-  formatSignedPct,
-  formatSignedUsd,
   formatSignedVolPts,
   formatTimestampTime,
   formatUsd,
 } from '@/lib/formatters';
+import { UNAVAILABLE_PUBLIC_LABEL } from '@/lib/schemas/cockpit';
 import { useCockpitStore } from '@/state/useCockpitStore';
 import { DataStateGate } from '@/components/primitives/DataStateGate';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
@@ -21,48 +19,53 @@ import { InstrumentWorkbench } from '@/components/telemetry/InstrumentWorkbench'
 export function DashboardView() {
   const router = useRouter();
   const [underlyingFilter, setUnderlyingFilter] = useState<'ALL' | 'BTC' | 'ETH'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'call' | 'put'>('ALL');
 
   const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
   const selectSymbol = useCockpitStore((s) => s.selectSymbol);
   const symbolSearchQuery = useCockpitStore((s) => s.symbolSearchQuery);
-  const straddles = useCockpitStore((s) => s.straddles);
-  const risk = useCockpitStore((s) => s.risk);
-  const opAgent = useCockpitStore((s) => s.opAgent);
-  const hrAgent = useCockpitStore((s) => s.hrAgent);
-  const surfaceStatus = useCockpitStore((s) => s.surfaceStatus);
-  const surfaceCpuMs = useCockpitStore((s) => s.surfaceCpuMs);
+  const options = useCockpitStore((s) => s.options);
+  const underlyings = useCockpitStore((s) => s.underlyings);
+  const rvEstimates = useCockpitStore((s) => s.rvEstimates);
+  const providerHealth = useCockpitStore((s) => s.providerHealth);
+  const surfaceGrid = useCockpitStore((s) => s.surfaceGrid);
+  const surfaceBuildMs = useCockpitStore((s) => s.surfaceBuildMs);
   const alerts = useCockpitStore((s) => s.alerts);
   const acknowledgeAlert = useCockpitStore((s) => s.acknowledgeAlert);
-  const triggerSimulatedDislocationAlert = useCockpitStore(
-    (s) => s.triggerSimulatedDislocationAlert
-  );
   const layout = useCockpitStore((s) => s.layout);
   const restoreAllPanels = useCockpitStore((s) => s.restoreAllPanels);
 
-  const filteredStraddles = useMemo(() => {
-    const q = symbolSearchQuery.trim().toLowerCase();
-    return straddles.filter((s) => {
-      if (underlyingFilter !== 'ALL' && s.underlying !== underlyingFilter) return false;
-      if (q && !s.symbol.toLowerCase().includes(q) && !s.expiry.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [straddles, underlyingFilter, symbolSearchQuery]);
+  const selectedOption = useMemo(
+    () => options.find((o) => o.instrumentName === selectedSymbol) ?? options[0],
+    [options, selectedSymbol]
+  );
 
-  const greeksTotals = useMemo(() => {
-    return straddles.reduce(
-      (acc, p) => ({
-        delta: acc.delta + p.delta,
-        gamma: acc.gamma + p.gamma,
-        theta: acc.theta + p.theta,
-        vega: acc.vega + p.vega,
-        vanna: acc.vanna + p.vanna,
-        volga: acc.volga + p.volga,
-      }),
-      { delta: 0, gamma: 0, theta: 0, vega: 0, vanna: 0, volga: 0 }
-    );
-  }, [straddles]);
+  const filteredOptions = useMemo(() => {
+    const q = symbolSearchQuery.trim().toLowerCase();
+    return options
+      .filter((o) => {
+        if (underlyingFilter !== 'ALL' && o.underlying !== underlyingFilter) return false;
+        if (typeFilter !== 'ALL' && o.optionType !== typeFilter) return false;
+        if (
+          q &&
+          !o.instrumentName.toLowerCase().includes(q) &&
+          !o.expiry.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        // Keep active liquid / near-ATM quotes near the top
+        const aSelected = a.instrumentName === selectedSymbol ? -1 : 0;
+        const bSelected = b.instrumentName === selectedSymbol ? -1 : 0;
+        if (aSelected !== bSelected) return aSelected - bSelected;
+        const volDiff = (b.volumeUsd24h ?? 0) - (a.volumeUsd24h ?? 0);
+        if (volDiff !== 0) return volDiff;
+        return Math.abs(a.logMoneyness ?? 5) - Math.abs(b.logMoneyness ?? 5);
+      })
+      .slice(0, 60);
+  }, [options, underlyingFilter, typeFilter, symbolSearchQuery, selectedSymbol]);
 
   const densityRowClass =
     layout.tableDensity === 'compact'
@@ -74,6 +77,10 @@ export function DashboardView() {
   const panelOrder = layout.panelOrder.dashboard;
   const anyCollapsed = panelOrder.some((id) => layout.collapsedPanels[id]);
 
+  const btcSpot = underlyings.BTC?.price ?? underlyings.BTC_CG?.price;
+  const ethSpot = underlyings.ETH?.price ?? underlyings.ETH_CG?.price;
+  const total24hUsdVol = options.reduce((acc, o) => acc + (o.volumeUsd24h ?? 0), 0);
+
   const renderPanel = (id: string) => {
     switch (id) {
       case 'summary-cards':
@@ -82,100 +89,77 @@ export function DashboardView() {
             key={id}
             id={id}
             moduleId="dashboard"
-            title="Portfolio Risk & PnL Summary"
-            subtitle="Simulated Margin & Cash Envelope"
+            title="Public Market Reference & Account Status"
+            subtitle="Live Public Spot/Options Context · Private Account Data Disconnected"
             critical
             defaultWide
             statusStrip={
               <span className="font-mono-num">
-                Net {formatUsd(risk.portfolioNetValue, true)} · Daily{' '}
-                {formatSignedUsd(risk.dailyPnl)} · Cash Margin{' '}
-                {formatPct(risk.cashMarginRatio, 1)} / 50%
+                BTC {btcSpot ? formatUsd(btcSpot) : '--'} · ETH{' '}
+                {ethSpot ? formatUsd(ethSpot) : '--'} · {options.length} Active Deribit Contracts
               </span>
             }
           >
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
               <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
                 <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                  Portfolio Net Value
-                </div>
-                <div className="mt-1 text-base font-semibold font-mono-num text-[var(--text-primary)]">
-                  {formatUsd(risk.portfolioNetValue)}
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
-                  Cash Avail {formatUsd(risk.cashAvailable, true)}
-                </div>
-              </div>
-
-              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
-                <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                  Daily PnL (Sim)
-                </div>
-                <div
-                  className={`mt-1 text-base font-semibold font-mono-num ${
-                    risk.dailyPnl >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'
-                  }`}
-                >
-                  {formatSignedUsd(risk.dailyPnl)}
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
-                  Drawdown {formatPct(risk.drawdown, 2)} / 5.00%
-                </div>
-              </div>
-
-              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
-                <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                  Unrealized Gamma PnL
-                </div>
-                <div
-                  className={`mt-1 text-base font-semibold font-mono-num ${
-                    risk.unrealizedGammaPnl >= 0
-                      ? 'text-[var(--green-profit)]'
-                      : 'text-[var(--red-risk)]'
-                  }`}
-                >
-                  {formatSignedUsd(risk.unrealizedGammaPnl)}
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
-                  Realized {formatSignedUsd(risk.realizedGammaPnl)}
-                </div>
-              </div>
-
-              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
-                <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                  Maintenance Margin
-                </div>
-                <div className="mt-1 text-base font-semibold font-mono-num text-[var(--text-primary)]">
-                  {formatUsd(risk.maintenanceMargin)}
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
-                  |ML| + {formatUsd(risk.contingencyMargin, true)} Contingency
-                </div>
-              </div>
-
-              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] uppercase text-[var(--text-muted)]">
-                    Cash-Margin Ratio
-                  </span>
-                  <StatusBadge
-                    label={risk.cashMarginRatio >= 0.5 ? 'BREACH' : 'BELOW 50%'}
-                    tone={risk.cashMarginRatio >= 0.5 ? 'breach' : 'normal'}
-                    compact
-                  />
+                  BTC Reference Spot (Binance / CG)
                 </div>
                 <div className="mt-1 text-base font-semibold font-mono-num text-[var(--cyan-hyperiv)]">
-                  {formatPct(risk.cashMarginRatio, 2)}
+                  {btcSpot ? formatUsd(btcSpot) : 'CONNECTING...'}
                 </div>
-                <div className="mt-1 h-1.5 w-full rounded bg-[var(--bg-elevated)] overflow-hidden">
-                  <div
-                    className={`h-full ${
-                      risk.cashMarginRatio >= 0.5
-                        ? 'bg-[var(--red-risk)]'
-                        : 'bg-[var(--cyan-hyperiv)]'
-                    }`}
-                    style={{ width: `${Math.min(100, (risk.cashMarginRatio / 0.5) * 100)}%` }}
-                  />
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
+                  Derived RV (1h):{' '}
+                  {rvEstimates.BTC.rv !== null ? formatPct(rvEstimates.BTC.rv, 1) : 'N/A'}
+                </div>
+              </div>
+
+              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  ETH Reference Spot (Binance / CG)
+                </div>
+                <div className="mt-1 text-base font-semibold font-mono-num text-[var(--cyan-hyperiv)]">
+                  {ethSpot ? formatUsd(ethSpot) : 'CONNECTING...'}
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
+                  Derived RV (1h):{' '}
+                  {rvEstimates.ETH.rv !== null ? formatPct(rvEstimates.ETH.rv, 1) : 'N/A'}
+                </div>
+              </div>
+
+              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  Active Deribit Options
+                </div>
+                <div className="mt-1 text-base font-semibold font-mono-num text-[var(--text-primary)]">
+                  {options.length}
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
+                  24h Public Vol: {formatUsd(total24hUsdVol, true)}
+                </div>
+              </div>
+
+              <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--bg-base)] p-2.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  Portfolio Net Value &amp; PnL
+                </div>
+                <div className="mt-1 text-[11px] font-semibold font-mono-num text-[var(--amber-warning)]">
+                  PORTFOLIO ACCOUNT DATA NOT CONNECTED
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                  {UNAVAILABLE_PUBLIC_LABEL}
+                </div>
+              </div>
+
+              <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--bg-base)] p-2.5">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  Account Margin &amp; Balances
+                </div>
+                <div className="mt-1 text-[11px] font-semibold font-mono-num text-[var(--amber-warning)]">
+                  PORTFOLIO ACCOUNT DATA NOT CONNECTED
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                  No private keys or balances connected
                 </div>
               </div>
             </div>
@@ -188,31 +172,66 @@ export function DashboardView() {
             key={id}
             id={id}
             moduleId="dashboard"
-            title="Portfolio Greeks Strip"
-            subtitle="Aggregated Net Straddle & Hedge Exposure"
+            title="Selected Contract Deribit Greeks & Portfolio Status"
+            subtitle="Public Deribit Ticker Greeks (Portfolio Account Greeks Unavailable)"
             defaultWide
             statusStrip={
               <span className="font-mono-num">
-                Δ {greeksTotals.delta.toFixed(3)} · Γ {greeksTotals.gamma.toFixed(5)} · Θ{' '}
-                {formatSignedUsd(greeksTotals.theta)} · ν {formatNumber(greeksTotals.vega, 0)}
+                {selectedOption?.instrumentName ?? '--'} · Δ{' '}
+                {selectedOption?.delta !== undefined ? selectedOption.delta.toFixed(4) : 'N/A'}
               </span>
             }
           >
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono-num text-xs">
               {[
-                { label: 'Net Delta (Δ)', val: greeksTotals.delta.toFixed(4) },
-                { label: 'Net Gamma (Γ)', val: greeksTotals.gamma.toFixed(5) },
-                { label: 'Daily Theta (Θ)', val: formatSignedUsd(greeksTotals.theta) },
-                { label: 'Net Vega (ν)', val: formatNumber(greeksTotals.vega, 0) },
-                { label: 'Vanna', val: greeksTotals.vanna.toFixed(2) },
-                { label: 'Volga', val: greeksTotals.volga.toFixed(2) },
+                {
+                  label: 'Contract Delta (Δ)',
+                  val:
+                    selectedOption?.delta !== undefined
+                      ? selectedOption.delta.toFixed(4)
+                      : 'UNAVAILABLE',
+                },
+                {
+                  label: 'Contract Gamma (Γ)',
+                  val:
+                    selectedOption?.gamma !== undefined
+                      ? selectedOption.gamma.toFixed(6)
+                      : 'UNAVAILABLE',
+                },
+                {
+                  label: 'Contract Theta (Θ)',
+                  val:
+                    selectedOption?.theta !== undefined
+                      ? selectedOption.theta.toFixed(2)
+                      : 'UNAVAILABLE',
+                },
+                {
+                  label: 'Contract Vega (ν)',
+                  val:
+                    selectedOption?.vega !== undefined
+                      ? selectedOption.vega.toFixed(2)
+                      : 'UNAVAILABLE',
+                },
+                {
+                  label: 'Contract Rho (ρ)',
+                  val:
+                    selectedOption?.rho !== undefined
+                      ? selectedOption.rho.toFixed(2)
+                      : 'UNAVAILABLE',
+                },
+                {
+                  label: 'Portfolio Net Greeks',
+                  val: 'ACCOUNT NOT CONNECTED',
+                },
               ].map((g) => (
                 <div
                   key={g.label}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5 flex items-center justify-between"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5 flex items-center justify-between gap-2"
                 >
-                  <span className="text-[11px] text-[var(--text-muted)]">{g.label}</span>
-                  <span className="font-semibold text-[var(--text-primary)]">{g.val}</span>
+                  <span className="text-[10px] text-[var(--text-muted)] truncate">{g.label}</span>
+                  <span className="font-semibold text-[var(--text-primary)] truncate">
+                    {g.val}
+                  </span>
                 </div>
               ))}
             </div>
@@ -225,12 +244,12 @@ export function DashboardView() {
             key={id}
             id={id}
             moduleId="dashboard"
-            title="Active Simulated Straddles"
-            subtitle="Click a row to link all modules"
+            title="Active Deribit Public Options (BTC & ETH)"
+            subtitle="Dynamically discovered non-expired contracts · Click row to link modules"
             critical
             defaultWide
             headerRight={
-              <div className="flex items-center gap-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
                 {(['ALL', 'BTC', 'ETH'] as const).map((u) => (
                   <button
                     key={u}
@@ -245,45 +264,64 @@ export function DashboardView() {
                     {u}
                   </button>
                 ))}
+                {(['ALL', 'call', 'put'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setTypeFilter(t)}
+                    className={`rounded border px-2 py-0.5 uppercase ${
+                      typeFilter === t
+                        ? 'border-[var(--cyan-hyperiv)] bg-[var(--cyan-muted)] text-[var(--cyan-hyperiv)]'
+                        : 'border-[var(--border)] bg-[var(--bg-base)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
               </div>
             }
             statusStrip={
               <span className="font-mono-num">
-                {straddles.length} positions · Selected: {selectedSymbol}
+                {options.length} active Deribit options · Selected: {selectedSymbol}
               </span>
             }
           >
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-80 overflow-y-auto">
               <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--bg-base)] text-[10px] uppercase text-[var(--text-muted)]">
-                    <th className="py-1.5 px-2">Symbol</th>
+                <thead className="sticky top-0 z-10 bg-[var(--bg-base)]">
+                  <tr className="border-b border-[var(--border)] text-[10px] uppercase text-[var(--text-muted)]">
+                    <th className="py-1.5 px-2">Instrument</th>
                     <th className="py-1.5 px-2">Expiry</th>
-                    <th className="py-1.5 px-2">Side</th>
-                    <th className="py-1.5 px-2 text-right">Qty</th>
-                    <th className="py-1.5 px-2 text-right">IV</th>
-                    <th className="py-1.5 px-2 text-right">RV</th>
+                    <th className="py-1.5 px-2">Type</th>
+                    <th className="py-1.5 px-2 text-right">Strike</th>
+                    <th className="py-1.5 px-2 text-right">Bid / Ask (Coin)</th>
+                    <th className="py-1.5 px-2 text-right">Mark ($)</th>
+                    <th className="py-1.5 px-2 text-right">Deribit IV</th>
+                    <th className="py-1.5 px-2 text-right">Derived RV</th>
                     <th className="py-1.5 px-2 text-right">IV/RV Spread</th>
                     <th className="py-1.5 px-2 text-right">Delta</th>
-                    <th className="py-1.5 px-2 text-right">Gamma</th>
-                    <th className="py-1.5 px-2 text-right">Theta</th>
-                    <th className="py-1.5 px-2 text-right">Vega</th>
-                    <th className="py-1.5 px-2 text-right">Liq</th>
+                    <th className="py-1.5 px-2 text-right">OI</th>
+                    <th className="py-1.5 px-2 text-right">24h Vol</th>
                     <th className="py-1.5 px-2">Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredStraddles.map((pos) => {
-                    const isSelected = pos.symbol === selectedSymbol;
+                  {filteredOptions.map((opt) => {
+                    const isSelected = opt.instrumentName === selectedSymbol;
+                    const rvVal = rvEstimates[opt.underlying]?.rv ?? null;
+                    const spread =
+                      opt.impliedVolatility !== undefined && rvVal !== null
+                        ? opt.impliedVolatility - rvVal
+                        : null;
                     return (
                       <tr
-                        key={pos.symbol}
-                        onClick={() => selectSymbol(pos.symbol)}
+                        key={opt.instrumentName}
+                        onClick={() => selectSymbol(opt.instrumentName)}
                         tabIndex={0}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            selectSymbol(pos.symbol);
+                            selectSymbol(opt.instrumentName);
                           }
                         }}
                         aria-selected={isSelected}
@@ -293,57 +331,67 @@ export function DashboardView() {
                             : 'hover:bg-[var(--bg-row-hover)]'
                         }`}
                       >
-                        <td className={`${densityRowClass} font-mono-num font-semibold text-[var(--cyan-hyperiv)]`}>
-                          {pos.symbol}
-                          {pos.isReference && (
-                            <span className="ml-1.5 text-[9px] rounded border border-[var(--cyan-hyperiv)]/40 px-1 text-[var(--cyan-hyperiv)]">
-                              REF
-                            </span>
-                          )}
+                        <td
+                          className={`${densityRowClass} font-mono-num font-semibold text-[var(--cyan-hyperiv)]`}
+                        >
+                          {opt.instrumentName}
                         </td>
-                        <td className={`${densityRowClass} font-mono-num`}>{pos.expiry}</td>
-                        <td className={`${densityRowClass} font-mono-num`}>
+                        <td className={`${densityRowClass} font-mono-num`}>{opt.expiry}</td>
+                        <td className={`${densityRowClass} font-mono-num uppercase`}>
                           <span
                             className={
-                              pos.side === 'SHORT_STRADDLE'
-                                ? 'text-[var(--amber-warning)]'
-                                : 'text-[var(--cyan-hyperiv)]'
+                              opt.optionType === 'call'
+                                ? 'text-[var(--green-profit)]'
+                                : 'text-[var(--amber-warning)]'
                             }
                           >
-                            {pos.side === 'SHORT_STRADDLE' ? 'SHORT' : 'LONG'}
+                            {opt.optionType}
                           </span>
                         </td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{pos.quantity}</td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{formatPct(pos.iv, 1)}</td>
-                        <td className={`${densityRowClass} font-mono-num text-right text-[var(--text-muted)]`}>
-                          {formatPct(pos.rv, 1)}
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.strike.toLocaleString()}
+                        </td>
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.bid !== undefined ? opt.bid.toFixed(4) : '--'} /{' '}
+                          {opt.ask !== undefined ? opt.ask.toFixed(4) : '--'}
+                        </td>
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.markUsd !== undefined ? formatUsd(opt.markUsd) : '--'}
+                        </td>
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.impliedVolatility !== undefined
+                            ? formatPct(opt.impliedVolatility, 1)
+                            : '--'}
+                        </td>
+                        <td
+                          className={`${densityRowClass} font-mono-num text-right text-[var(--text-muted)]`}
+                        >
+                          {rvVal !== null ? formatPct(rvVal, 1) : '--'}
                         </td>
                         <td
                           className={`${densityRowClass} font-mono-num text-right font-medium ${
-                            pos.ivRvSpread >= 0
-                              ? 'text-[var(--green-profit)]'
-                              : 'text-[var(--amber-warning)]'
+                            spread === null
+                              ? 'text-[var(--text-muted)]'
+                              : spread >= 0
+                                ? 'text-[var(--green-profit)]'
+                                : 'text-[var(--amber-warning)]'
                           }`}
                         >
-                          {formatSignedVolPts(pos.ivRvSpread)}
+                          {spread !== null ? formatSignedVolPts(spread) : '--'}
                         </td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{pos.delta.toFixed(3)}</td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{pos.gamma.toFixed(5)}</td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{formatSignedUsd(pos.theta)}</td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{formatNumber(pos.vega, 0)}</td>
-                        <td className={`${densityRowClass} font-mono-num text-right`}>{pos.liquidityScore}</td>
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.delta !== undefined ? opt.delta.toFixed(3) : '--'}
+                        </td>
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.openInterest !== undefined ? opt.openInterest.toFixed(1) : '--'}
+                        </td>
+                        <td className={`${densityRowClass} font-mono-num text-right`}>
+                          {opt.volume24h !== undefined ? opt.volume24h.toFixed(1) : '--'}
+                        </td>
                         <td className={densityRowClass}>
                           <StatusBadge
-                            label={pos.status}
-                            tone={
-                              pos.status === 'ACTIVE'
-                                ? 'normal'
-                                : pos.status === 'HEDGING'
-                                  ? 'cyan'
-                                  : pos.status === 'DEGRADED'
-                                    ? 'warning'
-                                    : 'muted'
-                            }
+                            label={opt.freshness.state.toUpperCase()}
+                            tone={opt.freshness.state === 'connected' ? 'normal' : 'warning'}
                             compact
                           />
                         </td>
@@ -363,7 +411,7 @@ export function DashboardView() {
             id={id}
             moduleId="dashboard"
             title="Selected Instrument Context Workbench"
-            subtitle={`Linked to ${selectedSymbol}`}
+            subtitle={`Linked to ${selectedSymbol || 'None'}`}
             defaultWide
           >
             <InstrumentWorkbench />
@@ -376,71 +424,67 @@ export function DashboardView() {
             key={id}
             id={id}
             moduleId="dashboard"
-            title="AI Engine & Calibration Signal Cards"
-            subtitle="OP-Agent, HR-Agent, HyperIV, Confidence"
+            title="Derived Analytics & Model Endpoint Status"
+            subtitle="Public Feed Analytics vs Disconnected AI Endpoints"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase text-[var(--text-muted)]">
-                    OP-Agent (n=12 TD)
+                    OP-Agent Volatility Timing
                   </span>
-                  <StatusBadge label={opAgent.signalLabel} tone="warning" compact />
+                  <StatusBadge label="UNAVAILABLE" tone="muted" compact />
                 </div>
-                <div className="font-mono-num text-[var(--text-primary)]">
-                  Regime: {opAgent.regime}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] font-mono-num">
-                  IV/RV {formatSignedPct(opAgent.currentIvRvSpread)} · {opAgent.policyVersion}
+                <div className="text-[11px] text-[var(--amber-warning)] font-mono-num">
+                  {UNAVAILABLE_PUBLIC_LABEL}
                 </div>
               </div>
 
               <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase text-[var(--text-muted)]">
-                    HR-Agent (1-step TD)
+                    HR-Agent Dynamic Hedging
                   </span>
-                  <StatusBadge label={hrAgent.activePolicy} tone="cyan" compact />
+                  <StatusBadge label="UNAVAILABLE" tone="muted" compact />
                 </div>
-                <div className="font-mono-num text-[var(--text-primary)]">
-                  Δ {hrAgent.currentDelta.toFixed(3)} → {hrAgent.targetDelta.toFixed(2)} ({hrAgent.candidateModelCount} models)
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] font-mono-num">
-                  λ={hrAgent.riskAversionLambda} · N_hr={hrAgent.routingIntervalMs}ms
+                <div className="text-[11px] text-[var(--amber-warning)] font-mono-num">
+                  {UNAVAILABLE_PUBLIC_LABEL}
                 </div>
               </div>
 
               <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase text-[var(--text-muted)]">
-                    HyperIV Calibration
+                    Market Surface Status
+                  </span>
+                  <StatusBadge label="OBSERVED / INTERPOLATED MARKET IV" tone="cyan" compact />
+                </div>
+                <div className="font-mono-num text-[var(--text-primary)]">
+                  {surfaceGrid.observedPoints.length} valid {surfaceGrid.observedPoints.length === 1 ? 'observation' : 'observations'} · Build{' '}
+                  {surfaceBuildMs !== null ? `${surfaceBuildMs} ms` : '--'}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Neural HyperIV endpoint not connected
+                </div>
+              </div>
+
+              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase text-[var(--text-muted)]">
+                    Derived Realized Volatility
                   </span>
                   <StatusBadge
-                    label={surfaceStatus}
-                    tone={surfaceStatus === '9/9 REFERENCES' ? 'normal' : 'warning'}
+                    label={rvEstimates.BTC.status}
+                    tone={rvEstimates.BTC.status === 'READY' ? 'normal' : 'warning'}
                     compact
                   />
                 </div>
                 <div className="font-mono-num text-[var(--text-primary)]">
-                  CPU Gen: {surfaceCpuMs.toFixed(2)} ms (&lt;2 ms target)
+                  BTC {rvEstimates.BTC.rv !== null ? formatPct(rvEstimates.BTC.rv, 2) : 'N/A'} · ETH{' '}
+                  {rvEstimates.ETH.rv !== null ? formatPct(rvEstimates.ETH.rv, 2) : 'N/A'}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  Set-Embedding 9-Ref Encoder active
-                </div>
-              </div>
-
-              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] uppercase text-[var(--text-muted)]">
-                    Model Confidence
-                  </span>
-                  <StatusBadge label="R² 0.934" tone="normal" compact />
-                </div>
-                <div className="font-mono-num text-[var(--text-primary)]">
-                  OP Conf {formatPct(opAgent.confidence, 0)} · MAE 1.18v
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  Calendar &amp; Butterfly checks verified
+                <div className="text-[10px] text-[var(--text-muted)] font-mono-num">
+                  {rvEstimates.BTC.source} · {rvEstimates.BTC.samplingInterval} · {rvEstimates.BTC.sampleCount} samples
                 </div>
               </div>
             </div>
@@ -453,90 +497,73 @@ export function DashboardView() {
             key={id}
             id={id}
             moduleId="dashboard"
-            title="Live Alerts Feed"
-            subtitle="Alert-First Scanning & Drill-Down"
-            headerRight={
-              <button
-                type="button"
-                onClick={() => triggerSimulatedDislocationAlert(selectedSymbol)}
-                className="rounded border border-[var(--amber-warning)]/50 bg-[var(--amber-muted)] px-2 py-0.5 text-[10px] text-[var(--amber-warning)]"
-              >
-                + Sim Dislocation Alert
-              </button>
-            }
+            title="Live Provider & Validation Alerts"
+            subtitle={`Deribit: ${providerHealth.deribit.state.toUpperCase()} · Binance: ${providerHealth.binance.state.toUpperCase()}`}
           >
             <div className="space-y-1.5 max-h-64 overflow-y-auto">
-              {alerts.map((alert) => (
-                <div
-                  key={alert.id}
-                  className={`rounded border p-2 text-xs flex flex-col gap-1 ${
-                    alert.acknowledged
-                      ? 'border-[var(--border-subtle)] bg-[var(--bg-base)]/50 opacity-75'
-                      : 'border-[var(--border)] bg-[var(--bg-base)]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <StatusBadge
-                        label={alert.stateLabel}
-                        tone={
-                          alert.stateLabel === 'HALTED'
-                            ? 'halted'
-                            : alert.stateLabel === 'BREACH'
-                              ? 'breach'
-                              : alert.stateLabel === 'DEGRADED'
-                                ? 'warning'
-                                : 'normal'
-                        }
-                        compact
-                      />
-                      <span className="font-mono-num text-[11px] text-[var(--cyan-hyperiv)]">
-                        {alert.symbol}
+              {alerts.length === 0 ? (
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs text-[var(--text-muted)]">
+                  No provider errors, stale feeds, or schema rejections recorded.
+                </div>
+              ) : (
+                alerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    className={`rounded border p-2 text-xs flex flex-col gap-1 ${
+                      alert.acknowledged
+                        ? 'border-[var(--border-subtle)] bg-[var(--bg-base)]/50 opacity-75'
+                        : 'border-[var(--border)] bg-[var(--bg-base)]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <StatusBadge
+                          label={alert.stateLabel}
+                          tone={
+                            alert.stateLabel === 'HALTED'
+                              ? 'halted'
+                              : alert.stateLabel === 'BREACH'
+                                ? 'breach'
+                                : alert.stateLabel === 'DEGRADED'
+                                  ? 'warning'
+                                  : 'normal'
+                          }
+                          compact
+                        />
+                        <span className="font-mono-num text-[11px] text-[var(--cyan-hyperiv)]">
+                          {alert.symbol}
+                        </span>
+                      </div>
+                      <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
+                        {formatTimestampTime(alert.timestamp)}
                       </span>
                     </div>
-                    <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
-                      {formatTimestampTime(alert.timestamp)} · {alert.freshnessMs}ms
-                    </span>
-                  </div>
-                  <div className="font-medium text-[var(--text-primary)]">{alert.title}</div>
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                    <span className="text-[var(--text-muted)]">{alert.source}</span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (alert.symbol !== 'ALL' && alert.symbol !== 'PORTFOLIO') {
-                            selectSymbol(alert.symbol);
-                          }
-                          router.push('/hyperiv');
-                        }}
-                        className="text-[var(--cyan-hyperiv)] hover:underline"
-                      >
-                        Surface
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => router.push('/risk')}
-                        className="text-[var(--amber-warning)] hover:underline"
-                      >
-                        Stress
-                      </button>
-                      {!alert.acknowledged ? (
+                    <div className="font-medium text-[var(--text-primary)]">{alert.title}</div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--text-muted)]">{alert.source}</span>
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => acknowledgeAlert(alert.id)}
-                          className="inline-flex items-center gap-0.5 text-[var(--green-profit)] hover:underline"
+                          onClick={() => router.push('/diagnostics')}
+                          className="text-[var(--cyan-hyperiv)] hover:underline"
                         >
-                          <Check className="h-3 w-3" aria-hidden="true" />
-                          <span>Ack</span>
+                          Diagnostics
                         </button>
-                      ) : (
-                        <span className="text-[10px] text-[var(--text-muted)]">ACKED</span>
-                      )}
+                        {!alert.acknowledged && (
+                          <button
+                            type="button"
+                            onClick={() => acknowledgeAlert(alert.id)}
+                            className="inline-flex items-center gap-0.5 text-[var(--green-profit)] hover:underline"
+                          >
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>Ack</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </WorkspacePanel>
         );
@@ -552,10 +579,10 @@ export function DashboardView() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              Trading Cockpit — Multi-Asset Volatility Arbitrage Overview
+              Trading Cockpit — Live Public Crypto Options &amp; Volatility Monitor
             </h1>
             <p className="text-[11px] text-[var(--text-muted)]">
-              Simulated 24/7 BTC &amp; ETH options book · Selecting any instrument propagates across all modules.
+              LIVE PUBLIC MARKET DATA — READ ONLY · NO LIVE ORDER EXECUTION · Deribit Options &amp; Binance Spot Feeds
             </p>
           </div>
           {anyCollapsed && (

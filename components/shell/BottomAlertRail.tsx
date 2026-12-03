@@ -11,6 +11,7 @@ export function BottomAlertRail() {
   const router = useRouter();
   const alerts = useCockpitStore((s) => s.alerts);
   const isHalted = useCockpitStore((s) => s.isHalted);
+  const providerHealth = useCockpitStore((s) => s.providerHealth);
   const acknowledgeAlert = useCockpitStore((s) => s.acknowledgeAlert);
   const selectSymbol = useCockpitStore((s) => s.selectSymbol);
   const setAlertDrawerOpen = useCockpitStore((s) => s.setAlertDrawerOpen);
@@ -43,13 +44,13 @@ export function BottomAlertRail() {
           className="inline-flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] hover:border-[var(--cyan-hyperiv)]"
         >
           <Bell className="h-3 w-3 text-[var(--amber-warning)]" aria-hidden="true" />
-          <span>Alerts (A)</span>
+          <span>Feed Alerts (A)</span>
           <span className="font-mono-num rounded bg-[var(--amber-muted)] px-1 text-[10px] text-[var(--amber-warning)]">
             {activeAlerts.length} active
           </span>
         </button>
 
-        {topAlert && (
+        {topAlert ? (
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <StatusBadge
               label={topAlert.stateLabel}
@@ -63,9 +64,15 @@ export function BottomAlertRail() {
               {topAlert.title}
             </span>
             <span className="text-[10px] font-mono-num text-[var(--text-muted)]">
-              {formatTimestampTime(topAlert.timestamp)} · {topAlert.freshnessMs}ms
+              {formatTimestampTime(topAlert.timestamp)}
+              {topAlert.freshnessMs !== null ? ` · ${topAlert.freshnessMs}ms` : ''}
             </span>
           </div>
+        ) : (
+          <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+            Deribit msgs: {providerHealth.deribit.messageCount} · Binance msgs:{' '}
+            {providerHealth.binance.messageCount} · No provider faults reported
+          </span>
         )}
       </div>
 
@@ -87,28 +94,10 @@ export function BottomAlertRail() {
 
           <button
             type="button"
-            onClick={() => {
-              if (topAlert.symbol !== 'ALL' && topAlert.symbol !== 'PORTFOLIO') {
-                selectSymbol(topAlert.symbol);
-              }
-              router.push('/');
-            }}
+            onClick={() => router.push('/diagnostics')}
             className="rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--cyan-hyperiv)]"
           >
-            View Position
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (topAlert.symbol !== 'ALL' && topAlert.symbol !== 'PORTFOLIO') {
-                selectSymbol(topAlert.symbol);
-              }
-              router.push('/risk');
-            }}
-            className="rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--cyan-hyperiv)]"
-          >
-            Open Stress Test
+            Diagnostics
           </button>
 
           {!topAlert.acknowledged && (

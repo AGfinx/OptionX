@@ -4,8 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type {
-  ReferenceContract,
-  StraddlePosition,
+  LiveOptionQuote,
   SurfaceConfig,
   SurfaceGridData,
 } from '@/lib/schemas/cockpit';
@@ -13,16 +12,14 @@ import type {
 type Props = {
   grid: SurfaceGridData;
   config: SurfaceConfig;
-  references: ReferenceContract[];
-  selectedPosition: StraddlePosition | undefined;
+  selectedOption: LiveOptionQuote | undefined;
   resetNonce: number;
 };
 
 export default function ThreeSurfaceCanvas({
   grid,
   config,
-  references,
-  selectedPosition,
+  selectedOption,
   resetNonce,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -70,22 +67,16 @@ export default function ThreeSurfaceCanvas({
     controls.target.set(0, 0.25, 0);
     controlsRef.current = controls;
 
-    // Grid & subtle lighting
     const gridHelper = new THREE.GridHelper(2.4, 12, 0x30363d, 0x1e242d);
     gridHelper.position.y = -0.35;
     scene.add(gridHelper);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.85);
-    scene.add(ambient);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
     const dirLight = new THREE.DirectionalLight(0x00e5ff, 0.7);
     dirLight.position.set(2, 4, 2);
     scene.add(dirLight);
 
-    // Build typed-array surface geometry
-    // X = k = log(K/F) mapped to [-1.1, 1.1]
-    // Z = t (time to maturity) mapped to [-1.0, 1.0]
-    // Y (vertical height in Three.js) = sigma(k, t)
-    const { nx, ny, kAxis, tAxis, sigmaFlat } = grid;
+    const { nx, ny, kAxis, tAxis, sigmaFlat, classFlat, observedPoints } = grid;
     const vertCount = nx * ny;
     const positions = new Float32Array(vertCount * 3);
     const colors = new Float32Array(vertCount * 3);
@@ -97,9 +88,15 @@ export default function ThreeSurfaceCanvas({
     let minSig = Infinity;
     let maxSig = -Infinity;
     for (let i = 0; i < sigmaFlat.length; i++) {
-      const s = sigmaFlat[i] ?? 0.5;
-      if (s < minSig) minSig = s;
-      if (s > maxSig) maxSig = s;
+      const s = sigmaFlat[i];
+      if (s !== undefined && Number.isFinite(s)) {
+        if (s < minSig) minSig = s;
+        if (s > maxSig) maxSig = s;
+      }
+    }
+    if (!Number.isFinite(minSig)) {
+      minSig = 0.3;
+      maxSig = 1.0;
     }
     const sigSpan = Math.max(maxSig - minSig, 0.05);
 
@@ -110,35 +107,45 @@ export default function ThreeSurfaceCanvas({
         const kVal = kAxis[i] ?? config.kMin;
         const xCoord = ((kVal - config.kMin) / kSpan - 0.5) * 2.2;
         const idx = j * nx + i;
-        const sigma = sigmaFlat[idx] ?? 0.55;
-        const normSig = (sigma - minSig) / sigSpan;
-        const yCoord = -0.25 + normSig * 1.15;
+        const sigma = sigmaFlat[idx];
+        const cls = classFlat[idx] ?? 0;
+
+        const valid = sigma !== undefined && Number.isFinite(sigma) && cls !== 0;
+        const normSig = valid ? (sigma - minSig) / sigSpan : 0;
+        const yCoord = valid ? -0.25 + normSig * 1.15 : -0.35;
 
         positions[idx * 3] = xCoord;
         positions[idx * 3 + 1] = yCoord;
         positions[idx * 3 + 2] = zCoord;
 
-        // Cyan-to-amber gradient by IV height
-        const cLow = new THREE.Color('#0B6B82');
-        const cMid = new THREE.Color('#00E5FF');
-        const cHigh = new THREE.Color('#FFB300');
+        // Visual distinction: OBSERVED=bright cyan, INTERPOLATED=teal, EXTRAPOLATED=amber
         const col =
-          normSig < 0.55
-            ? cLow.lerp(cMid, normSig / 0.55)
-            : cMid.lerp(cHigh, (normSig - 0.55) / 0.45);
+          cls === 1
+            ? new THREE.Color('#00E5FF')
+            : cls === 2
+              ? new THREE.Color('#138DA3')
+              : cls === 3
+                ? new THREE.Color('#B27B16')
+                : new THREE.Color('#1C222B');
         colors[idx * 3] = col.r;
         colors[idx * 3 + 1] = col.g;
         colors[idx * 3 + 2] = col.b;
       }
     }
 
+    // Only connect triangles where all 3 vertices are non-MISSING
     for (let j = 0; j < ny - 1; j++) {
       for (let i = 0; i < nx - 1; i++) {
         const a = j * nx + i;
         const b = a + 1;
         const c = (j + 1) * nx + i;
         const d = c + 1;
-        indices.push(a, c, b, b, c, d);
+        if (classFlat[a] !== 0 && classFlat[b] !== 0 && classFlat[c] !== 0) {
+          indices.push(a, c, b);
+        }
+        if (classFlat[b] !== 0 && classFlat[c] !== 0 && classFlat[d] !== 0) {
+          indices.push(b, c, d);
+        }
       }
     }
 
@@ -146,65 +153,68 @@ export default function ThreeSurfaceCanvas({
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geometry.setIndex(indices);
-    geometry.computeVertexNormals();
+    if (indices.length > 0) geometry.computeVertexNormals();
 
     const surfaceMat = new THREE.MeshPhongMaterial({
       vertexColors: true,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: config.opacity,
-      shininess: 35,
+      shininess: 30,
     });
-    const mesh = new THREE.Mesh(geometry, surfaceMat);
-    scene.add(mesh);
+    scene.add(new THREE.Mesh(geometry, surfaceMat));
 
-    if (config.wireframe) {
+    if (config.wireframe && indices.length > 0) {
       const wireMat = new THREE.MeshBasicMaterial({
         color: 0x00e5ff,
         wireframe: true,
         transparent: true,
-        opacity: 0.25,
+        opacity: 0.22,
       });
       scene.add(new THREE.Mesh(geometry, wireMat));
     }
 
-    // 9-Reference Markers
+    // Real Deribit Observed Markers
     if (config.showReferences) {
-      const sphereGeo = new THREE.SphereGeometry(0.036, 14, 14);
-      for (const ref of references) {
-        const x = ((ref.logMoneyness - config.kMin) / kSpan - 0.5) * 2.2;
-        const z = ((ref.maturityYears - config.tMin) / tSpan - 0.5) * 2.0;
-        const normSig = (ref.iv - minSig) / sigSpan;
+      const sphereGeo = new THREE.SphereGeometry(0.025, 10, 10);
+      const markerMat = new THREE.MeshBasicMaterial({ color: 0x00c853 });
+      for (const obs of observedPoints.slice(0, 180)) {
+        if (
+          obs.k < config.kMin ||
+          obs.k > config.kMax ||
+          obs.t < config.tMin ||
+          obs.t > config.tMax
+        ) {
+          continue;
+        }
+        const x = ((obs.k - config.kMin) / kSpan - 0.5) * 2.2;
+        const z = ((obs.t - config.tMin) / tSpan - 0.5) * 2.0;
+        const normSig = (obs.iv - minSig) / sigSpan;
         const y = -0.25 + normSig * 1.15;
 
-        const matColor =
-          ref.status === 'PRESENT'
-            ? 0x00c853
-            : ref.status === 'STALE'
-              ? 0xffb300
-              : 0xff1744;
-        const marker = new THREE.Mesh(
-          sphereGeo,
-          new THREE.MeshBasicMaterial({ color: matColor })
-        );
-        marker.position.set(x, y + 0.02, z);
+        const marker = new THREE.Mesh(sphereGeo, markerMat);
+        marker.position.set(x, y + 0.015, z);
         scene.add(marker);
       }
     }
 
-    // Highlight selected instrument marker
-    if (selectedPosition) {
-      const x = ((selectedPosition.logMoneyness - config.kMin) / kSpan - 0.5) * 2.2;
-      const z = ((selectedPosition.maturityYears - config.tMin) / tSpan - 0.5) * 2.0;
-      const normSig = (selectedPosition.iv - minSig) / sigSpan;
+    // Selected Option Highlight
+    if (
+      selectedOption &&
+      selectedOption.underlying === config.underlyingFilter &&
+      selectedOption.logMoneyness !== undefined &&
+      selectedOption.impliedVolatility !== undefined
+    ) {
+      const x = ((selectedOption.logMoneyness - config.kMin) / kSpan - 0.5) * 2.2;
+      const z = ((selectedOption.maturityYears - config.tMin) / tSpan - 0.5) * 2.0;
+      const normSig = (selectedOption.impliedVolatility - minSig) / sigSpan;
       const y = -0.25 + normSig * 1.15;
 
-      const ringGeo = new THREE.SphereGeometry(0.056, 16, 16);
       const selectedMesh = new THREE.Mesh(
-        ringGeo,
+        new THREE.SphereGeometry(0.05, 14, 14),
         new THREE.MeshBasicMaterial({ color: 0x00e5ff })
       );
-      selectedMesh.position.set(x, y + 0.035, z);
+      selectedMesh.position.set(x, y + 0.03, z);
       scene.add(selectedMesh);
     }
 
@@ -233,40 +243,31 @@ export default function ThreeSurfaceCanvas({
       surfaceMat.dispose();
       renderer.dispose();
     };
-  }, [grid, config, references, selectedPosition]);
+  }, [grid, config, selectedOption]);
 
   if (webglFailed) {
     return (
       <div
         role="img"
-        aria-label="HyperIV 3D surface fallback projection"
-        className="h-[340px] rounded border border-[var(--border)] bg-[var(--bg-base)] p-4 flex flex-col justify-between"
+        aria-label="Observed Deribit market IV surface fallback"
+        className="h-[340px] rounded border border-[var(--border)] bg-[var(--bg-base)] p-4 flex flex-col justify-between text-xs font-mono-num"
       >
-        <div className="text-xs text-[var(--amber-warning)] font-mono-num">
-          WebGL context unavailable in current browser environment — displaying accessible surface summary.
+        <div className="text-[var(--amber-warning)]">
+          WebGL context unavailable — showing real observed market IV coverage summary.
         </div>
-        <div className="grid grid-cols-3 gap-2 text-xs font-mono-num">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div className="rounded border border-[var(--border)] p-2">
-            <div className="text-[10px] text-[var(--text-muted)]">X Axis: k = log(K/F)</div>
-            <div>
-              {config.kMin.toFixed(2)} to {config.kMax.toFixed(2)}
-            </div>
+            Observed Cells: {grid.observedCount}
           </div>
           <div className="rounded border border-[var(--border)] p-2">
-            <div className="text-[10px] text-[var(--text-muted)]">Y Axis: Maturity t</div>
-            <div>
-              {config.tMin.toFixed(2)}y to {config.tMax.toFixed(2)}y
-            </div>
+            Interpolated Cells: {grid.interpolatedCount}
           </div>
           <div className="rounded border border-[var(--border)] p-2">
-            <div className="text-[10px] text-[var(--text-muted)]">Z Axis: sigma(k,t)</div>
-            <div>
-              {(Math.min(...grid.sigmaFlat) * 100).toFixed(1)}% – {(Math.max(...grid.sigmaFlat) * 100).toFixed(1)}%
-            </div>
+            Extrapolated Cells: {grid.extrapolatedCount}
           </div>
-        </div>
-        <div className="text-[11px] text-[var(--text-muted)]">
-          Selected contract {selectedPosition?.symbol} mapped across {references.filter((r) => r.status === 'PRESENT').length}/9 active references.
+          <div className="rounded border border-[var(--border)] p-2">
+            Missing Cells: {grid.missingCount}
+          </div>
         </div>
       </div>
     );
@@ -277,19 +278,22 @@ export default function ThreeSurfaceCanvas({
       <div
         ref={containerRef}
         className="w-full h-[340px]"
-        aria-label="Interactive 3D HyperIV Implied Volatility Surface. Drag to orbit, scroll to zoom, right-drag to pan."
+        aria-label="Interactive 3D Deribit Market Implied Volatility Surface"
       />
-      {/* Axis & Legend HUD */}
       <div className="pointer-events-none absolute top-2 left-2 rounded border border-[var(--border)] bg-[var(--bg-base)]/85 px-2 py-1 text-[10px] font-mono-num space-y-0.5">
-        <div className="text-[var(--cyan-hyperiv)]">X: k = log(K/F) [{config.kMin.toFixed(2)}, {config.kMax.toFixed(2)}]</div>
-        <div className="text-[var(--text-primary)]">Y: t (Maturity) [{config.tMin.toFixed(2)}y, {config.tMax.toFixed(2)}y]</div>
-        <div className="text-[var(--amber-warning)]">Z: sigma(k,t) Implied Vol</div>
+        <div className="text-[var(--cyan-hyperiv)]">
+          X: k = log(K/F) [{config.kMin.toFixed(2)}, {config.kMax.toFixed(2)}]
+        </div>
+        <div className="text-[var(--text-primary)]">
+          Y: t (Maturity) [{config.tMin.toFixed(2)}y, {config.tMax.toFixed(2)}y]
+        </div>
+        <div className="text-[var(--amber-warning)]">Z: Deribit Market IV</div>
       </div>
-      <div className="pointer-events-none absolute bottom-2 left-2 rounded border border-[var(--border)] bg-[var(--bg-base)]/85 px-2 py-1 text-[10px] font-mono-num flex items-center gap-3">
-        <span className="text-[var(--cyan-hyperiv)]">● Selected ({selectedPosition?.symbol})</span>
-        <span className="text-[var(--green-profit)]">● Present Ref</span>
-        <span className="text-[var(--amber-warning)]">● Stale Ref</span>
-        <span className="text-[var(--red-risk)]">● Missing/Rejected</span>
+      <div className="pointer-events-none absolute bottom-2 left-2 rounded border border-[var(--border)] bg-[var(--bg-base)]/85 px-2 py-1 text-[10px] font-mono-num flex flex-wrap items-center gap-3">
+        <span className="text-[#00E5FF]">■ Observed</span>
+        <span className="text-[#138DA3]">■ Interpolated</span>
+        <span className="text-[#B27B16]">■ Extrapolated</span>
+        <span className="text-[var(--green-profit)]">● Deribit Quote</span>
       </div>
       <div className="pointer-events-none absolute bottom-2 right-2 rounded border border-[var(--border)] bg-[var(--bg-base)]/85 px-2 py-1 text-[10px] font-mono-num text-[var(--text-muted)]">
         Orbit: Drag · Pan: Right-Drag · Zoom: Wheel · Reset: R

@@ -1,25 +1,42 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import routesManifest from '@/public/manus-routes.json';
 import {
-  buildModelComparison,
-  buildSurfaceGrid,
-  computeStressMatrix,
-  deriveCalibrationStatus,
-  evaluateActionChecklist,
-  reconcilePnlAttribution,
+  buildMarketSurfaceGrid,
+  buildModelComparisonFromRealOption,
+  computeBsmOption,
+  computeHypotheticalStressMatrix,
+  computeRealizedVolatilityFromCloses,
 } from '@/lib/calculations';
 import {
-  BASE_TIMESTAMP,
-  INITIAL_NINE_REFERENCES,
-  INITIAL_RISK,
-  INITIAL_STRADDLES,
-  INITIAL_TELEMETRY,
-} from '@/lib/mock/seedData';
+  mergeDeribitTicker,
+  normalizeOptionFromSummary,
+} from '@/lib/providers/deribitProvider';
+import {
+  BinanceBookTickerSchema,
+  CoinGeckoSimplePriceSchema,
+  DeribitTickerPayloadSchema,
+} from '@/lib/providers/schemas';
+import type { LiveOptionQuote } from '@/lib/schemas/cockpit';
 
-describe('HyperIV domain calculations & manifest', () => {
-  it('defines all 6 routes in public/manus-routes.json', () => {
-    const paths = routesManifest.routes.map((r) => r.path);
-    expect(paths).toEqual([
+function walkFiles(dir: string): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('Real public data integration, math & no-mock guards', () => {
+  it('maintains all 6 routes in public/manus-routes.json', () => {
+    expect(routesManifest.routes.map((r) => r.path)).toEqual([
       '/',
       '/hyperiv',
       '/ophr',
@@ -29,99 +46,211 @@ describe('HyperIV domain calculations & manifest', () => {
     ]);
   });
 
-  it('reconciles PnL attribution components identically to total', () => {
-    const pnl = reconcilePnlAttribution({
-      deltaVega: 11420,
-      realizedGamma: 12840,
-      unrealizedGamma: 16960,
-      theta: 14820,
-      transactionCosts: -2460,
-      slippageMisspecification: -1890,
-      residual: -290,
+  it('contains zero Math.random() calls or mock provider imports in production code', () => {
+    const root = process.cwd();
+    const prodDirs = ['app', 'components', 'lib', 'state'].map((d) =>
+      path.join(root, d)
+    );
+    const files = prodDirs.flatMap((d) => walkFiles(d));
+    expect(files.length).toBeGreaterThan(10);
+
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(content, `Math.random found in ${file}`).not.toMatch(/Math\.random\s*\(/);
+      expect(content, `mockProvider ref found in ${file}`).not.toMatch(/mockProvider|seedData/);
+    }
+  });
+
+  it('validates and rejects malformed Deribit, Binance, and CoinGecko payloads', () => {
+    const badDeribit = DeribitTickerPayloadSchema.safeParse({ instrument_name: '' });
+    expect(badDeribit.success).toBe(false);
+
+    const badBinance = BinanceBookTickerSchema.safeParse({ s: 'BTCUSDT', b: 123 });
+    expect(badBinance.success).toBe(false);
+
+    const goodCg = CoinGeckoSimplePriceSchema.safeParse({
+      bitcoin: { usd: 53000, usd_24h_vol: 1000, usd_24h_change: -2.1 },
     });
-    const sum =
-      pnl.deltaVega +
-      pnl.realizedGamma +
-      pnl.unrealizedGamma +
-      pnl.theta +
-      pnl.transactionCosts +
-      pnl.slippageMisspecification +
-      pnl.residual;
-    expect(pnl.total).toBeCloseTo(sum, 2);
-    expect(pnl.volArbitrageAlpha).toBeCloseTo(
-      12840 + 16960 + 14820 - 2460 - 1890,
-      2
-    );
+    expect(goodCg.success).toBe(true);
   });
 
-  it('builds stress matrix from -15%..+15% price and -30%..+45% vol and finds ML', () => {
-    const stress = computeStressMatrix(INITIAL_STRADDLES, 4_820_000, 142_000);
-    expect(stress.priceShocks[0]).toBe(-15);
-    expect(stress.priceShocks[stress.priceShocks.length - 1]).toBe(15);
-    expect(stress.volShocks[0]).toBe(-30);
-    expect(stress.volShocks[stress.volShocks.length - 1]).toBe(45);
+  it('normalizes Deribit instrument + summary + ticker updates accurately', () => {
+    const futureExpiry = Date.now() + 30 * 24 * 3600 * 1000;
+    const base = normalizeOptionFromSummary(
+      {
+        instrument_name: 'BTC-30D-55000-C',
+        base_currency: 'BTC',
+        quote_currency: 'BTC',
+        kind: 'option',
+        option_type: 'call',
+        strike: 55000,
+        expiration_timestamp: futureExpiry,
+        is_active: true,
+      },
+      {
+        instrument_name: 'BTC-30D-55000-C',
+        bid_price: 0.041,
+        ask_price: 0.043,
+        mark_price: 0.042,
+        mark_iv: 64.5,
+        underlying_price: 53000,
+        open_interest: 250,
+        volume: 14,
+      },
+      new Date().toISOString(),
+      'connected'
+    );
 
-    const mlCells = stress.cells.filter((c) => c.isMaxLoss);
-    expect(mlCells).toHaveLength(1);
-    const minPnl = Math.min(...stress.cells.map((c) => c.pnlUsd));
-    expect(stress.maxLossUsd).toBe(minPnl);
+    expect(base.impliedVolatility).toBeCloseTo(0.645, 4);
+    expect(base.markUsd).toBeCloseTo(0.042 * 53000, 1);
+
+    const updated = mergeDeribitTicker(
+      base,
+      {
+        instrument_name: 'BTC-30D-55000-C',
+        timestamp: Date.now(),
+        mark_iv: 65.2,
+        greeks: { delta: 0.44, gamma: 0.00004, theta: -42.1, vega: 61.5 },
+      },
+      new Date().toISOString(),
+      'connected'
+    );
+    expect(updated.impliedVolatility).toBeCloseTo(0.652, 4);
+    expect(updated.delta).toBeCloseTo(0.44, 4);
   });
 
-  it('derives 9/9, 8/9, STALE, and CALIBRATION BLOCKED states accurately', () => {
-    expect(deriveCalibrationStatus(INITIAL_NINE_REFERENCES, false)).toBe('9/9 REFERENCES');
-    expect(deriveCalibrationStatus(INITIAL_NINE_REFERENCES, true)).toBe('STALE');
-
-    const oneMissing = INITIAL_NINE_REFERENCES.map((r) =>
-      r.index === 1 ? { ...r, status: 'MISSING' as const } : r
+  it('computes realized volatility from real closes and flags insufficient samples', () => {
+    const insufficient = computeRealizedVolatilityFromCloses(
+      [52000, 52100, 52050],
+      '1h',
+      'BTC',
+      'Binance Spot Klines'
     );
-    expect(deriveCalibrationStatus(oneMissing, false)).toBe('8/9 REFERENCES');
+    expect(insufficient.status).toBe('INSUFFICIENT_SAMPLES');
+    expect(insufficient.rv).toBeNull();
 
-    const twoMissing = INITIAL_NINE_REFERENCES.map((r) =>
-      r.index <= 2 ? { ...r, status: 'REJECTED' as const } : r
+    const closes = [
+      52000, 52250, 52100, 52400, 52600, 52350, 52800, 52950, 52700, 53050, 53100, 52900,
+    ];
+    const ready = computeRealizedVolatilityFromCloses(
+      closes,
+      '1h',
+      'BTC',
+      'Binance Spot Klines'
     );
-    expect(deriveCalibrationStatus(twoMissing, false)).toBe('CALIBRATION BLOCKED');
+    expect(ready.status).toBe('READY');
+    expect(ready.rv).not.toBeNull();
+    expect(ready.sampleCount).toBe(11);
+    expect(ready.annualizationMethod).toContain('8760');
   });
 
-  it('builds Float32Array surface grid and detects injected butterfly violation', () => {
-    const cfg = {
-      kMin: -0.35,
-      kMax: 0.35,
-      tMin: 0.02,
-      tMax: 0.85,
-      wireframe: true,
-      showReferences: true,
-      opacity: 0.85,
-      interpolation: 'SURFACE_NET' as const,
+  it('builds real market surface with observed/interpolated/extrapolated/missing classes and calendar checks', () => {
+    const now = new Date().toISOString();
+    const makeOpt = (
+      name: string,
+      strike: number,
+      tYears: number,
+      iv: number
+    ): LiveOptionQuote => ({
+      source: 'deribit',
+      instrumentName: name,
+      underlying: 'BTC',
+      optionType: 'call',
+      strike,
+      expiry: tYears < 0.1 ? 'EXP1' : 'EXP2',
+      expirationTimestamp: Date.now() + tYears * 365 * 24 * 3600 * 1000,
+      maturityYears: tYears,
+      forwardPrice: 53000,
+      logMoneyness: Math.log(strike / 53000),
+      impliedVolatility: iv,
+      timestamp: now,
+      freshness: {
+        source: 'deribit',
+        receivedAt: now,
+        ageMs: 0,
+        staleAfterMs: 10000,
+        state: 'connected',
+      },
+    });
+
+    const opts = [
+      makeOpt('BTC-E1-48K-C', 48000, 0.05, 0.68),
+      makeOpt('BTC-E1-50K-C', 50000, 0.05, 0.64),
+      makeOpt('BTC-E1-53K-C', 53000, 0.05, 0.61),
+      makeOpt('BTC-E1-56K-C', 56000, 0.05, 0.63),
+      makeOpt('BTC-E1-60K-C', 60000, 0.05, 0.67),
+      makeOpt('BTC-E2-53K-C', 53000, 0.25, 0.59),
+    ];
+
+    const grid = buildMarketSurfaceGrid(
+      {
+        kMin: -0.45,
+        kMax: 0.45,
+        tMin: 0.01,
+        tMax: 0.85,
+        wireframe: true,
+        showReferences: true,
+        opacity: 0.86,
+        interpolation: 'BILINEAR',
+        underlyingFilter: 'BTC',
+      },
+      opts
+    );
+
+    expect(grid.observedCount).toBeGreaterThan(0);
+    expect(grid.interpolatedCount + grid.extrapolatedCount).toBeGreaterThan(0);
+    expect(grid.calendarSeries.length).toBeGreaterThanOrEqual(1);
+    expect(grid.butterflyDensity.points.length).toBe(3); // 5 strikes -> 3 interior points
+  });
+
+  it('computes real BSM and hypothetical stress while marking neural models NOT CONNECTED', () => {
+    const bsm = computeBsmOption(53000, 53000, 0.1, 0.6, 'call', 0);
+    expect(bsm.priceUsd).toBeGreaterThan(3000);
+    expect(bsm.delta).toBeCloseTo(0.538, 2);
+
+    const now = new Date().toISOString();
+    const opt: LiveOptionQuote = {
+      source: 'deribit',
+      instrumentName: 'BTC-TEST-53K-C',
+      underlying: 'BTC',
+      optionType: 'call',
+      strike: 53000,
+      expiry: 'TEST',
+      expirationTimestamp: Date.now() + 36.5 * 24 * 3600 * 1000,
+      maturityYears: 0.1,
+      forwardPrice: 53000,
+      impliedVolatility: 0.6,
+      timestamp: now,
+      freshness: {
+        source: 'deribit',
+        receivedAt: now,
+        ageMs: 0,
+        staleAfterMs: 10000,
+        state: 'connected',
+      },
     };
-    const healthy = buildSurfaceGrid(cfg, INITIAL_NINE_REFERENCES, 0, false);
-    expect(healthy.sigmaFlat).toBeInstanceOf(Float32Array);
-    expect(healthy.sigmaFlat.length).toBe(healthy.nx * healthy.ny);
+    const rows = buildModelComparisonFromRealOption(opt, 53000, 0);
+    expect(rows[0]?.available).toBe(true);
+    expect(rows[1]?.available).toBe(false);
+    expect(rows[2]?.available).toBe(false);
+    expect(rows[3]?.available).toBe(false);
 
-    const violated = buildSurfaceGrid(cfg, INITIAL_NINE_REFERENCES, 0, true);
-    expect(violated.butterflyDensity.some((d) => d.hasViolation)).toBe(true);
-  });
-
-  it('compares BSM, Universal LSTM, PINN, and HyperIV models', () => {
-    const pos = INITIAL_STRADDLES[0]!;
-    const rows = buildModelComparison(pos, BASE_TIMESTAMP);
-    expect(rows.map((r) => r.model)).toEqual([
-      'Black-Scholes (BSM)',
-      'Universal LSTM',
-      'PINN',
-      'HyperIV',
-    ]);
-  });
-
-  it('blocks action checklist when system is HALTED', () => {
-    const checks = evaluateActionChecklist({
-      telemetry: INITIAL_TELEMETRY,
-      surfaceStatus: '9/9 REFERENCES',
-      surfaceFreshnessMs: 120,
-      selectedPosition: INITIAL_STRADDLES[0],
-      risk: INITIAL_RISK,
-      isHalted: true,
-    });
-    expect(checks).toHaveLength(6);
-    expect(checks.some((c) => c.status === 'BLOCK')).toBe(true);
+    const stress = computeHypotheticalStressMatrix(
+      [
+        {
+          id: 'h1',
+          instrumentName: 'BTC-TEST-53K-C',
+          underlying: 'BTC',
+          optionType: 'call',
+          strike: 53000,
+          maturityYears: 0.1,
+          quantity: -1,
+          iv: 0.6,
+        },
+      ],
+      { BTC: 53000, ETH: 1550 }
+    );
+    expect(stress.cells.some((c) => c.isMaxLoss)).toBe(true);
+    expect(stress.maxLossUsd).toBeLessThan(0);
   });
 });

@@ -1,18 +1,12 @@
 import type {
-  ArbitrageOpportunity,
-  CalibrationStatus,
-  InterpolationMode,
+  HypotheticalContract,
+  LiveOptionQuote,
   ModelPricingRow,
-  PnlAttribution,
-  ReferenceContract,
-  RiskSnapshot,
-  StraddlePosition,
+  RealizedVolEstimate,
   StressCell,
   StressMatrix,
   SurfaceConfig,
   SurfaceGridData,
-  TelemetrySnapshot,
-  ValidationCheckItem,
 } from '@/lib/schemas/cockpit';
 
 /** Standard normal PDF */
@@ -35,229 +29,399 @@ export function normCdf(x: number): number {
   return 0.5 * (1 + sign * erf);
 }
 
-/** Black-Scholes-Merton ATM/OTM straddle baseline */
-export function computeBsmStraddle(
+/**
+ * Compute annualized realized volatility (RV) from real historical close prices.
+ * Returns status INSUFFICIENT_SAMPLES if fewer than 8 log-return observations exist.
+ */
+export function computeRealizedVolatilityFromCloses(
+  closes: number[],
+  interval: '15m' | '1h' | '4h',
+  underlying: 'BTC' | 'ETH',
+  source: string
+): RealizedVolEstimate {
+  const periodsPerYear =
+    interval === '15m' ? 365 * 24 * 4 : interval === '4h' ? 365 * 6 : 365 * 24;
+  const annualizationMethod = `sqrt(${periodsPerYear}) (365d x 24h continuous)`;
+
+  const valid = closes.filter((c) => Number.isFinite(c) && c > 0);
+  const returns: number[] = [];
+  for (let i = 1; i < valid.length; i++) {
+    const prev = valid[i - 1]!;
+    const curr = valid[i]!;
+    returns.push(Math.log(curr / prev));
+  }
+
+  if (returns.length < 8) {
+    return {
+      underlying,
+      rv: null,
+      windowLength: `${valid.length} bars`,
+      samplingInterval: interval,
+      sampleCount: returns.length,
+      annualizationMethod,
+      calculatedAt: null,
+      source,
+      status: 'INSUFFICIENT_SAMPLES',
+    };
+  }
+
+  const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+  const variance =
+    returns.reduce((acc, r) => acc + Math.pow(r - mean, 2), 0) /
+    Math.max(1, returns.length - 1);
+  const annualizedRv = Math.sqrt(variance * periodsPerYear);
+
+  return {
+    underlying,
+    rv: Number(annualizedRv.toFixed(6)),
+    windowLength: `${returns.length} return intervals`,
+    samplingInterval: interval,
+    sampleCount: returns.length,
+    annualizationMethod,
+    calculatedAt: new Date().toISOString(),
+    source,
+    status: 'READY',
+  };
+}
+
+/** Single-leg Black-Scholes-Merton option pricing & Greeks */
+export function computeBsmOption(
   spot: number,
   strike: number,
   maturityYears: number,
   vol: number,
-  rate = 0.045
-): { price: number; delta: number; gamma: number; theta: number; vega: number } {
-  const T = Math.max(maturityYears, 1 / 365);
-  const sigma = Math.max(vol, 0.05);
+  optionType: 'call' | 'put',
+  rate = 0
+): { priceUsd: number; delta: number; gamma: number; theta: number; vega: number } {
+  const S = Math.max(spot, 1e-6);
+  const K = Math.max(strike, 1e-6);
+  const T = Math.max(maturityYears, 1 / (365 * 24));
+  const sigma = Math.max(vol, 0.01);
   const sqrtT = Math.sqrt(T);
-  const d1 = (Math.log(spot / strike) + (rate + 0.5 * sigma * sigma) * T) / (sigma * sqrtT);
+
+  const d1 = (Math.log(S / K) + (rate + 0.5 * sigma * sigma) * T) / (sigma * sqrtT);
   const d2 = d1 - sigma * sqrtT;
   const disc = Math.exp(-rate * T);
-
-  const call = spot * normCdf(d1) - strike * disc * normCdf(d2);
-  const put = strike * disc * normCdf(-d2) - spot * normCdf(-d1);
   const pdfD1 = normPdf(d1);
 
-  const straddlePrice = call + put;
-  const straddleDelta = 2 * normCdf(d1) - 1;
-  const straddleGamma = (2 * pdfD1) / (spot * sigma * sqrtT);
-  const straddleVega = (2 * spot * pdfD1 * sqrtT) / 100;
-  const callTheta =
-    (-spot * pdfD1 * sigma) / (2 * sqrtT) - rate * strike * disc * normCdf(d2);
-  const putTheta =
-    (-spot * pdfD1 * sigma) / (2 * sqrtT) + rate * strike * disc * normCdf(-d2);
-  const straddleTheta = (callTheta + putTheta) / 365;
+  const priceUsd =
+    optionType === 'call'
+      ? S * normCdf(d1) - K * disc * normCdf(d2)
+      : K * disc * normCdf(-d2) - S * normCdf(-d1);
+
+  const delta = optionType === 'call' ? normCdf(d1) : normCdf(d1) - 1;
+  const gamma = pdfD1 / (S * sigma * sqrtT);
+  const vega = (S * pdfD1 * sqrtT) / 100;
+  const theta =
+    optionType === 'call'
+      ? ((-S * pdfD1 * sigma) / (2 * sqrtT) - rate * K * disc * normCdf(d2)) / 365
+      : ((-S * pdfD1 * sigma) / (2 * sqrtT) + rate * K * disc * normCdf(-d2)) / 365;
 
   return {
-    price: straddlePrice,
-    delta: straddleDelta,
-    gamma: straddleGamma,
-    theta: straddleTheta,
-    vega: straddleVega,
+    priceUsd,
+    delta,
+    gamma,
+    theta,
+    vega,
   };
 }
 
 /**
- * Evaluate HyperIV Surface Network sigma(k, t) given Set-Embedding features
- * from the 9-reference set. Uses deterministic smooth SVI-inspired neural residual.
+ * Build real-data volatility surface grid from active Deribit observations.
+ * Classifies every cell explicitly as:
+ *   0 = MISSING, 1 = OBSERVED, 2 = INTERPOLATED, 3 = EXTRAPOLATED.
  */
-export function evaluateHyperIvSigma(
-  k: number,
-  t: number,
-  references: ReferenceContract[],
-  interpolation: InterpolationMode,
-  seedOffset = 0,
-  injectButterflyViolation = false
-): number {
-  const presentCount = references.filter((r) => r.status === 'PRESENT').length;
-  const completenessPenalty = presentCount < 9 ? (9 - presentCount) * 0.008 : 0;
-
-  // Base ATM term structure + skew + wing convexity (crypto fat-tail smile)
-  const baseAtm = 0.54 + 0.075 * Math.exp(-t * 3.8) + 0.025 * Math.sqrt(t);
-  const skew = -0.14 * Math.tanh(k * 1.45) * Math.exp(-t * 0.9);
-  const convexity = (0.31 + 0.08 * Math.exp(-t * 2.2)) * k * k;
-  const microWave =
-    interpolation === 'BILINEAR'
-      ? Math.round((0.008 * Math.sin(k * 5 + t * 4)) * 200) / 200
-      : interpolation === 'CUBIC_SPLINE'
-        ? 0.004 * Math.cos(k * 6 - t * 3)
-        : 0.003 * Math.sin(k * 3.2 + t * 2.4 + seedOffset);
-
-  // Optional butterfly stress anomaly for testing arbitrage violation indicator
-  const wingDip =
-    injectButterflyViolation && Math.abs(k - 0.14) < 0.09 && t < 0.16
-      ? -0.11 * Math.exp(-Math.pow((k - 0.14) / 0.04, 2))
-      : 0;
-
-  return Math.max(0.24, Math.min(1.45, baseAtm + skew + convexity + microWave + completenessPenalty + wingDip));
-}
-
-/** Generate typed-array 3D volatility surface and verification slices */
-export function buildSurfaceGrid(
+export function buildMarketSurfaceGrid(
   config: SurfaceConfig,
-  references: ReferenceContract[],
-  seedOffset = 0,
-  injectButterflyViolation = false
+  allOptions: LiveOptionQuote[]
 ): SurfaceGridData {
-  const nx = 33;
-  const ny = 25;
+  const nx = 29;
+  const ny = 21;
   const kAxis = new Float32Array(nx);
   const tAxis = new Float32Array(ny);
   const sigmaFlat = new Float32Array(nx * ny);
+  const classFlat = new Uint8Array(nx * ny);
 
   for (let i = 0; i < nx; i++) {
-    const u = i / (nx - 1);
-    kAxis[i] = config.kMin + u * (config.kMax - config.kMin);
+    kAxis[i] = config.kMin + (i / (nx - 1)) * (config.kMax - config.kMin);
   }
   for (let j = 0; j < ny; j++) {
-    const v = j / (ny - 1);
-    tAxis[j] = config.tMin + v * (config.tMax - config.tMin);
+    tAxis[j] = config.tMin + (j / (ny - 1)) * (config.tMax - config.tMin);
   }
 
-  for (let j = 0; j < ny; j++) {
-    const t = tAxis[j] ?? 0.05;
-    for (let i = 0; i < nx; i++) {
-      const k = kAxis[i] ?? 0;
-      const sigma = evaluateHyperIvSigma(
-        k,
-        t,
-        references,
-        config.interpolation,
-        seedOffset,
-        injectButterflyViolation
-      );
-      sigmaFlat[j * nx + i] = sigma;
+  const validObs = allOptions
+    .filter(
+      (o) =>
+        o.underlying === config.underlyingFilter &&
+        o.impliedVolatility !== undefined &&
+        o.impliedVolatility > 0.02 &&
+        o.impliedVolatility < 4.0 &&
+        o.logMoneyness !== undefined &&
+        o.maturityYears > 0
+    )
+    .map((o) => ({
+      instrumentName: o.instrumentName,
+      k: o.logMoneyness!,
+      t: o.maturityYears,
+      iv: o.impliedVolatility!,
+      expiry: o.expiry,
+      strike: o.strike,
+      optionType: o.optionType,
+      forwardPrice: o.forwardPrice,
+      spreadBps: o.bidAskSpreadBps,
+    }));
+
+  const observedPoints = validObs.map((o) => ({
+    instrumentName: o.instrumentName,
+    k: o.k,
+    t: o.t,
+    iv: o.iv,
+    spreadBps: o.spreadBps,
+  }));
+
+  let observedCount = 0;
+  let interpolatedCount = 0;
+  let extrapolatedCount = 0;
+  let missingCount = 0;
+
+  if (validObs.length === 0) {
+    sigmaFlat.fill(Number.NaN);
+    classFlat.fill(0);
+    missingCount = nx * ny;
+  } else {
+    let minObsK = Infinity;
+    let maxObsK = -Infinity;
+    let minObsT = Infinity;
+    let maxObsT = -Infinity;
+    for (const obs of validObs) {
+      if (obs.k < minObsK) minObsK = obs.k;
+      if (obs.k > maxObsK) maxObsK = obs.k;
+      if (obs.t < minObsT) minObsT = obs.t;
+      if (obs.t > maxObsT) maxObsT = obs.t;
     }
-  }
 
-  // 1. Calendar spread verification: total variance w(k, t) = sigma^2 * t across maturities
-  const sliceKs = [-0.25, -0.1, 0, 0.1, 0.25];
-  const calendarSeries = sliceKs.map((kVal) => {
-    const points: Array<{ t: number; totalVariance: number }> = [];
-    let hasViolation = false;
-    let prevVar = -Infinity;
-    for (let j = 0; j < ny; j += 2) {
-      const t = tAxis[j] ?? 0.05;
-      const sigma = evaluateHyperIvSigma(
-        kVal,
-        t,
-        references,
-        config.interpolation,
-        seedOffset,
-        injectButterflyViolation
-      );
-      const totalVariance = sigma * sigma * t;
-      if (totalVariance < prevVar - 1e-5) {
-        hasViolation = true;
+    const dkCell = (config.kMax - config.kMin) / Math.max(nx - 1, 1);
+    const dtCell = (config.tMax - config.tMin) / Math.max(ny - 1, 1);
+
+    for (let j = 0; j < ny; j++) {
+      const t = tAxis[j]!;
+      for (let i = 0; i < nx; i++) {
+        const k = kAxis[i]!;
+        const idx = j * nx + i;
+
+        // Check nearest observations in normalized (k, t) metric
+        let minDist = Infinity;
+        let nearestIv = Number.NaN;
+        let weightedSum = 0;
+        let weightTotal = 0;
+
+        for (const obs of validObs) {
+          const nk = (obs.k - k) / 0.12;
+          const nt = (obs.t - t) / 0.15;
+          const dist2 = nk * nk + nt * nt;
+          const dist = Math.sqrt(dist2);
+          if (dist < minDist) {
+            minDist = dist;
+            nearestIv = obs.iv;
+          }
+          const w = 1 / (dist2 + 0.008);
+          weightedSum += w * obs.iv;
+          weightTotal += w;
+        }
+
+        const nearCell = validObs.some(
+          (obs) => Math.abs(obs.k - k) <= dkCell * 0.85 && Math.abs(obs.t - t) <= dtCell * 0.85
+        );
+
+        const insideHull =
+          k >= minObsK && k <= maxObsK && t >= minObsT && t <= maxObsT;
+
+        if (minDist > 2.6 || weightTotal <= 0) {
+          sigmaFlat[idx] = Number.NaN;
+          classFlat[idx] = 0; // MISSING
+          missingCount += 1;
+        } else {
+          const interpIv =
+            config.interpolation === 'NEAREST' ? nearestIv : weightedSum / weightTotal;
+          sigmaFlat[idx] = interpIv;
+          if (nearCell) {
+            classFlat[idx] = 1; // OBSERVED
+            observedCount += 1;
+          } else if (insideHull) {
+            classFlat[idx] = 2; // INTERPOLATED
+            interpolatedCount += 1;
+          } else {
+            classFlat[idx] = 3; // EXTRAPOLATED
+            extrapolatedCount += 1;
+          }
+        }
       }
-      prevVar = totalVariance;
-      points.push({ t, totalVariance });
     }
-    return {
-      k: kVal,
-      label: `k=${kVal >= 0 ? '+' : ''}${kVal.toFixed(2)}`,
-      points,
-      hasViolation,
-    };
-  });
+  }
 
-  // 2. Butterfly arbitrage risk-neutral density g(k) across 3 key maturities
-  const densitySlices = [
-    { label: '14D (0.04y)', t: 0.04 },
-    { label: '90D (0.25y)', t: 0.25 },
-    { label: '270D (0.74y)', t: 0.74 },
+  // 1. Calendar total variance w(k, t) = IV(k, t)^2 * t ONLY where real matched observations exist
+  const kBuckets = [
+    { label: 'k∈[-0.25,-0.15)', min: -0.25, max: -0.15 },
+    { label: 'k∈[-0.15,-0.05)', min: -0.15, max: -0.05 },
+    { label: 'k∈[-0.05,+0.05)', min: -0.05, max: 0.05 },
+    { label: 'k∈[+0.05,+0.15)', min: 0.05, max: 0.15 },
+    { label: 'k∈[+0.15,+0.25]', min: 0.15, max: 0.2501 },
   ];
 
-  const butterflyDensity = densitySlices.map((slice) => {
-    const points: Array<{ k: number; density: number }> = [];
-    let minDensity = Infinity;
-    const dk = 0.025;
-    for (let k = -0.35; k <= 0.3501; k += 0.025) {
-      const sMinus = evaluateHyperIvSigma(
-        k - dk,
-        slice.t,
-        references,
-        config.interpolation,
-        seedOffset,
-        injectButterflyViolation
-      );
-      const sMid = evaluateHyperIvSigma(
-        k,
-        slice.t,
-        references,
-        config.interpolation,
-        seedOffset,
-        injectButterflyViolation
-      );
-      const sPlus = evaluateHyperIvSigma(
-        k + dk,
-        slice.t,
-        references,
-        config.interpolation,
-        seedOffset,
-        injectButterflyViolation
-      );
-      const wMinus = sMinus * sMinus * slice.t;
-      const wMid = sMid * sMid * slice.t;
-      const wPlus = sPlus * sPlus * slice.t;
-      const dwDk = (wPlus - wMinus) / (2 * dk);
-      const d2wDk2 = (wPlus - 2 * wMid + wMinus) / (dk * dk);
+  const calendarSeries = kBuckets
+    .map((bucket) => {
+      const inBucket = validObs.filter((o) => o.k >= bucket.min && o.k < bucket.max);
+      const byExpiry = new Map<string, { t: number; ivSum: number; count: number }>();
+      for (const obs of inBucket) {
+        const cur = byExpiry.get(obs.expiry) ?? { t: obs.t, ivSum: 0, count: 0 };
+        cur.ivSum += obs.iv;
+        cur.count += 1;
+        byExpiry.set(obs.expiry, cur);
+      }
 
-      // Gatheral g(k) local butterfly condition factor
-      const term1 = Math.pow(1 - (k * dwDk) / (2 * Math.max(wMid, 1e-5)), 2);
-      const term2 = (dwDk * dwDk) / 4 * (1 / Math.max(wMid, 1e-5) + 0.25);
-      const term3 = 0.5 * d2wDk2;
-      const gK = term1 - term2 + term3;
-      const d1 = -k / Math.sqrt(Math.max(wMid, 1e-5)) + 0.5 * Math.sqrt(Math.max(wMid, 1e-5));
-      const density = (gK * normPdf(d1)) / Math.sqrt(Math.max(wMid, 1e-5));
+      const points = Array.from(byExpiry.entries())
+        .map(([expiry, agg]) => {
+          const iv = agg.ivSum / agg.count;
+          return {
+            t: agg.t,
+            expiry,
+            iv,
+            totalVariance: iv * iv * agg.t,
+          };
+        })
+        .sort((a, b) => a.t - b.t);
 
-      if (density < minDensity) minDensity = density;
-      points.push({ k: Number(k.toFixed(3)), density });
+      let hasViolation = false;
+      for (let i = 1; i < points.length; i++) {
+        if (points[i]!.totalVariance < points[i - 1]!.totalVariance - 1e-4) {
+          hasViolation = true;
+          break;
+        }
+      }
+
+      return {
+        kBucketLabel: bucket.label,
+        points,
+        hasViolation,
+      };
+    })
+    .filter((series) => series.points.length >= 2);
+
+  // 2. Butterfly check on the single common expiry with the largest real strike count (>= 5)
+  const byExpiryCalls = new Map<string, typeof validObs>();
+  for (const obs of validObs) {
+    if (obs.optionType !== 'call') continue;
+    const list = byExpiryCalls.get(obs.expiry) ?? [];
+    list.push(obs);
+    byExpiryCalls.set(obs.expiry, list);
+  }
+
+  let bestExpiry: string | null = null;
+  let bestList: typeof validObs = [];
+  for (const [exp, list] of byExpiryCalls.entries()) {
+    if (list.length > bestList.length) {
+      bestExpiry = exp;
+      bestList = list;
     }
-    return {
-      maturityLabel: slice.label,
-      t: slice.t,
-      points,
-      minDensity,
-      hasViolation: minDensity < 0,
+  }
+
+  const deduped = Array.from(
+    new Map(bestList.sort((a, b) => a.strike - b.strike).map((x) => [x.strike, x])).values()
+  );
+
+  let butterflyDensity: SurfaceGridData['butterflyDensity'];
+  if (!bestExpiry || deduped.length < 5) {
+    butterflyDensity = {
+      expiry: bestExpiry,
+      t: deduped[0]?.t ?? null,
+      points: [],
+      minDensity: null,
+      hasViolation: false,
+      reason: 'Insufficient real common-expiry call strikes (requires >= 5)',
     };
-  });
+  } else {
+    const tCommon = deduped[0]!.t;
+    const points: Array<{ k: number; strike: number; iv: number; density: number }> = [];
+    let minDensity = Infinity;
+    let hasViolation = false;
 
-  // 3. Residual MAE heatmap across 6 moneyness bins x 4 maturity buckets
-  const kBuckets = ['<-0.25', '-0.25:-0.1', '-0.1:0', '0:+0.1', '+0.1:+0.25', '>+0.25'];
-  const tBuckets = ['0-14D', '14-60D', '60-180D', '180D+'];
-  const residualBins: SurfaceGridData['residualBins'] = [];
+    for (let i = 1; i < deduped.length - 1; i++) {
+      const prev = deduped[i - 1]!;
+      const curr = deduped[i]!;
+      const next = deduped[i + 1]!;
+      const spot = curr.forwardPrice ?? curr.strike;
 
-  for (let ti = 0; ti < tBuckets.length; ti++) {
-    for (let ki = 0; ki < kBuckets.length; ki++) {
-      const wingDist = Math.abs(ki - 2.5);
-      const shortDatedBoost = ti === 0 ? 0.35 : ti === 3 ? 0.22 : 0.05;
-      const deterministicJitter =
-        0.12 * Math.abs(Math.sin((ki + 1) * 1.7 + (ti + 1) * 2.3 + seedOffset));
-      const maeVolPts = Number((0.42 + wingDist * 0.24 + shortDatedBoost + deterministicJitter).toFixed(2));
-      residualBins.push({
-        kLabel: kBuckets[ki] ?? '',
-        tLabel: tBuckets[ti] ?? '',
+      const cPrev = computeBsmOption(spot, prev.strike, tCommon, prev.iv, 'call', 0).priceUsd;
+      const cCurr = computeBsmOption(spot, curr.strike, tCommon, curr.iv, 'call', 0).priceUsd;
+      const cNext = computeBsmOption(spot, next.strike, tCommon, next.iv, 'call', 0).priceUsd;
+
+      const dK1 = curr.strike - prev.strike;
+      const dK2 = next.strike - curr.strike;
+      if (dK1 <= 0 || dK2 <= 0) continue;
+
+      // Uneven-grid discrete second derivative d^2 C / dK^2 (Breeden-Litzenberger approx)
+      const secondDeriv =
+        (2 * (dK1 * cNext - (dK1 + dK2) * cCurr + dK2 * cPrev)) /
+        (dK1 * dK2 * (dK1 + dK2));
+      const scaledDensity = secondDeriv * spot;
+      if (scaledDensity < minDensity) minDensity = scaledDensity;
+      if (scaledDensity < -1e-5) hasViolation = true;
+
+      points.push({
+        k: curr.k,
+        strike: curr.strike,
+        iv: curr.iv,
+        density: Number(scaledDensity.toFixed(4)),
+      });
+    }
+
+    butterflyDensity = {
+      expiry: bestExpiry,
+      t: tCommon,
+      points,
+      minDensity: Number.isFinite(minDensity) ? Number(minDensity.toFixed(4)) : null,
+      hasViolation,
+    };
+  }
+
+  // 3. Observation Coverage & Bid-Ask Spread Heatmap (6 k-buckets x 4 maturity buckets)
+  const kBinEdges = [-Infinity, -0.25, -0.1, 0, 0.1, 0.25, Infinity];
+  const kLabels = ['<-0.25', '-0.25:-0.1', '-0.1:0', '0:+0.1', '+0.1:+0.25', '>+0.25'];
+  const tBinEdges = [0, 14 / 365, 60 / 365, 180 / 365, Infinity];
+  const tLabels = ['0-14D', '14-60D', '60-180D', '180D+'];
+
+  const coverageBins: SurfaceGridData['coverageBins'] = [];
+  for (let ti = 0; ti < tLabels.length; ti++) {
+    for (let ki = 0; ki < kLabels.length; ki++) {
+      const matched = validObs.filter(
+        (o) =>
+          o.k >= kBinEdges[ki]! &&
+          o.k < kBinEdges[ki + 1]! &&
+          o.t >= tBinEdges[ti]! &&
+          o.t < tBinEdges[ti + 1]!
+      );
+      const spreads = matched
+        .map((m) => m.spreadBps)
+        .filter((s): s is number => s !== undefined && Number.isFinite(s));
+      const avgSpreadBps =
+        spreads.length > 0
+          ? Number((spreads.reduce((a, b) => a + b, 0) / spreads.length).toFixed(1))
+          : null;
+      const avgIv =
+        matched.length > 0
+          ? Number(
+              (matched.reduce((a, b) => a + b.iv, 0) / matched.length).toFixed(4)
+            )
+          : null;
+
+      coverageBins.push({
+        kLabel: kLabels[ki]!,
+        tLabel: tLabels[ti]!,
         kIndex: ki,
         tIndex: ti,
-        maeVolPts,
-        sampleCount: 18 + ((ki * 7 + ti * 11) % 24),
+        avgSpreadBps,
+        avgIv,
+        sampleCount: matched.length,
       });
     }
   }
@@ -266,71 +430,117 @@ export function buildSurfaceGrid(
     kAxis,
     tAxis,
     sigmaFlat,
+    classFlat,
     nx,
     ny,
+    observedCount,
+    interpolatedCount,
+    extrapolatedCount,
+    missingCount,
+    observedPoints,
     calendarSeries,
     butterflyDensity,
-    residualBins,
+    coverageBins,
   };
 }
 
-export function deriveCalibrationStatus(
-  references: ReferenceContract[],
-  isStale: boolean
-): CalibrationStatus {
-  const present = references.filter((r) => r.status === 'PRESENT').length;
-  if (present <= 7) return 'CALIBRATION BLOCKED';
-  if (isStale) return 'STALE';
-  if (present === 8) return '8/9 REFERENCES';
-  return '9/9 REFERENCES';
+/** Build Pricing Matrix: real BSM from live Deribit/Binance inputs; neural models marked NOT CONNECTED */
+export function buildModelComparisonFromRealOption(
+  option: LiveOptionQuote | undefined,
+  underlyingSpot: number | undefined,
+  rateAssumption = 0
+): ModelPricingRow[] {
+  const spot = option?.forwardPrice ?? option?.indexPrice ?? underlyingSpot;
+  const iv = option?.impliedVolatility;
+  const canComputeBsm =
+    option !== undefined &&
+    spot !== undefined &&
+    spot > 0 &&
+    iv !== undefined &&
+    iv > 0;
+
+  const bsm = canComputeBsm
+    ? computeBsmOption(
+        spot,
+        option.strike,
+        option.maturityYears,
+        iv,
+        option.optionType,
+        rateAssumption
+      )
+    : null;
+
+  return [
+    {
+      model: 'Black-Scholes (BSM)',
+      available: bsm !== null,
+      roleNote: `Analytical baseline computed from real ${option?.underlying ?? 'BTC'} forward/spot, strike, expiry, observed Deribit IV, r=${(rateAssumption * 100).toFixed(1)}%`,
+      theoreticalPriceUsd: bsm ? Number(bsm.priceUsd.toFixed(2)) : null,
+      impliedVol: iv ?? null,
+      delta: bsm ? Number(bsm.delta.toFixed(4)) : null,
+      gamma: bsm ? Number(bsm.gamma.toFixed(6)) : null,
+      theta: bsm ? Number(bsm.theta.toFixed(2)) : null,
+      vega: bsm ? Number(bsm.vega.toFixed(2)) : null,
+      modelVersion: 'bsm-analytical-live',
+      confidence: bsm ? 'Analytical (Real Inputs)' : 'UNAVAILABLE',
+      timestamp: option?.timestamp ?? null,
+    },
+    {
+      model: 'Universal LSTM',
+      available: false,
+      roleNote: 'UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE (model service not connected)',
+      theoreticalPriceUsd: null,
+      impliedVol: null,
+      delta: null,
+      gamma: null,
+      theta: null,
+      vega: null,
+      modelVersion: 'NOT CONNECTED',
+      confidence: 'NOT CONNECTED',
+      timestamp: null,
+    },
+    {
+      model: 'PINN',
+      available: false,
+      roleNote: 'UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE (model service not connected)',
+      theoreticalPriceUsd: null,
+      impliedVol: null,
+      delta: null,
+      gamma: null,
+      theta: null,
+      vega: null,
+      modelVersion: 'NOT CONNECTED',
+      confidence: 'NOT CONNECTED',
+      timestamp: null,
+    },
+    {
+      model: 'HyperIV',
+      available: false,
+      roleNote: 'UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE (neural endpoint not connected)',
+      theoreticalPriceUsd: null,
+      impliedVol: null,
+      delta: null,
+      gamma: null,
+      theta: null,
+      vega: null,
+      modelVersion: 'NOT CONNECTED',
+      confidence: 'NOT CONNECTED',
+      timestamp: null,
+    },
+  ];
 }
 
-/** Reconcile PnL Attribution so components sum identically to total */
-export function reconcilePnlAttribution(input: Omit<PnlAttribution, 'total' | 'volArbitrageAlpha' | 'unhedgedDirectionalExposure'>): PnlAttribution {
-  const total =
-    input.deltaVega +
-    input.realizedGamma +
-    input.unrealizedGamma +
-    input.theta +
-    input.transactionCosts +
-    input.slippageMisspecification +
-    input.residual;
-  const volArbitrageAlpha =
-    input.realizedGamma +
-    input.unrealizedGamma +
-    input.theta +
-    input.transactionCosts +
-    input.slippageMisspecification;
-  const unhedgedDirectionalExposure = input.deltaVega + input.residual;
-
-  return {
-    ...input,
-    total: Number(total.toFixed(2)),
-    volArbitrageAlpha: Number(volArbitrageAlpha.toFixed(2)),
-    unhedgedDirectionalExposure: Number(unhedgedDirectionalExposure.toFixed(2)),
-  };
-}
-
-/** Generate stress matrix (-15%..+15% price, -30%..+45% vol) and compute ML */
-export function computeStressMatrix(
-  positions: StraddlePosition[],
-  portfolioNetValue: number,
-  contingencyMargin: number
+/**
+ * Reprice user-entered hypothetical contracts across (-15%..+15% spot, -30%..+45% vol)
+ * using Black-Scholes-Merton. Strictly labeled HYPOTHETICAL POSITION STRESS — NOT ACCOUNT MARGIN.
+ */
+export function computeHypotheticalStressMatrix(
+  contracts: HypotheticalContract[],
+  spots: { BTC: number; ETH: number }
 ): StressMatrix {
   const priceShocks = [-15, -10, -5, -2.5, 0, 2.5, 5, 10, 15];
   const volShocks = [-30, -15, 0, 15, 30, 45];
 
-  const netDeltaUsd = positions.reduce(
-    (acc, p) => acc + p.delta * p.quantity * p.forwardPrice,
-    0
-  );
-  const netGammaDollar = positions.reduce(
-    (acc, p) => acc + p.gamma * p.quantity * p.forwardPrice * p.forwardPrice * 0.01,
-    0
-  );
-  const netVegaDollar = positions.reduce((acc, p) => acc + p.vega * p.quantity, 0);
-
-  // Representative short-gamma/fat-tail portfolio curvature under severe shocks
   const cells: StressCell[] = [];
   let maxLossUsd = Infinity;
   let maxLossPriceShock = 0;
@@ -338,19 +548,36 @@ export function computeStressMatrix(
 
   for (const vShock of volShocks) {
     for (const pShock of priceShocks) {
-      const dp = pShock / 100;
-      const dvPctPoints = vShock;
-      // Nonlinear Taylor + tail convexity term
-      const deltaTerm = netDeltaUsd * dp;
-      const gammaTerm = 0.5 * netGammaDollar * (dp * 100) * (dp * 100) * 0.01;
-      const vegaTerm = netVegaDollar * dvPctPoints * 0.68;
-      // Cross Vanna/Volga tail penalty for large moves
-      const tailCross = -Math.abs(dp) * Math.max(0, vShock) * 420 - Math.pow(dp / 0.15, 4) * 85_000;
-      const pnlUsd = Number((deltaTerm + gammaTerm + vegaTerm + tailCross).toFixed(0));
-      const marginImpactUsd = Number(
-        Math.max(0, -pnlUsd + contingencyMargin * (1 + Math.abs(dp) * 1.4)).toFixed(0)
-      );
+      let totalPnl = 0;
 
+      for (const c of contracts) {
+        const baseSpot = c.underlying === 'BTC' ? spots.BTC : spots.ETH;
+        if (baseSpot <= 0) continue;
+
+        const basePrice = computeBsmOption(
+          baseSpot,
+          c.strike,
+          c.maturityYears,
+          c.iv,
+          c.optionType,
+          0
+        ).priceUsd;
+
+        const shockedSpot = baseSpot * (1 + pShock / 100);
+        const shockedVol = Math.max(0.05, c.iv * (1 + vShock / 100));
+        const shockedPrice = computeBsmOption(
+          shockedSpot,
+          c.strike,
+          c.maturityYears,
+          shockedVol,
+          c.optionType,
+          0
+        ).priceUsd;
+
+        totalPnl += (shockedPrice - basePrice) * c.quantity;
+      }
+
+      const pnlUsd = Number(totalPnl.toFixed(0));
       if (pnlUsd < maxLossUsd) {
         maxLossUsd = pnlUsd;
         maxLossPriceShock = pShock;
@@ -361,7 +588,6 @@ export function computeStressMatrix(
         priceShockPct: pShock,
         volShockPct: vShock,
         pnlUsd,
-        marginImpactUsd,
         isMaxLoss: false,
       });
     }
@@ -376,242 +602,12 @@ export function computeStressMatrix(
     }
   }
 
-  // Ensure portfolioNetValue isn't unused (used as sanity cap context)
-  void portfolioNetValue;
-
   return {
     priceShocks,
     volShocks,
     cells,
-    maxLossUsd,
+    maxLossUsd: Number.isFinite(maxLossUsd) ? maxLossUsd : 0,
     maxLossPriceShock,
     maxLossVolShock,
   };
-}
-
-/** Build 4-model comparison matrix for selected straddle */
-export function buildModelComparison(
-  position: StraddlePosition,
-  timestamp: string
-): ModelPricingRow[] {
-  const bsm = computeBsmStraddle(
-    position.forwardPrice,
-    position.strike,
-    position.maturityYears,
-    position.iv
-  );
-  const lstmVol = position.iv - 0.012;
-  const lstm = computeBsmStraddle(
-    position.forwardPrice,
-    position.strike,
-    position.maturityYears,
-    lstmVol
-  );
-  const pinnVol = position.iv - 0.006;
-  const pinn = computeBsmStraddle(
-    position.forwardPrice,
-    position.strike,
-    position.maturityYears,
-    pinnVol
-  );
-  const hyperVol = position.iv - 0.018;
-  const hyper = computeBsmStraddle(
-    position.forwardPrice,
-    position.strike,
-    position.maturityYears,
-    hyperVol
-  );
-
-  return [
-    {
-      model: 'Black-Scholes (BSM)',
-      roleNote: 'Baseline analytical reference (constant vol; not ground truth)',
-      theoreticalPriceUsd: Number(bsm.price.toFixed(2)),
-      impliedVol: position.iv,
-      delta: Number(bsm.delta.toFixed(4)),
-      gamma: Number(bsm.gamma.toFixed(6)),
-      theta: Number(bsm.theta.toFixed(2)),
-      vega: Number(bsm.vega.toFixed(2)),
-      modelVersion: 'bsm-ref-1.0',
-      confidence: 0.62,
-      timestamp,
-    },
-    {
-      model: 'Universal LSTM',
-      roleNote: 'Captures intraday temporal dependencies across vol regimes',
-      theoreticalPriceUsd: Number(lstm.price.toFixed(2)),
-      impliedVol: lstmVol,
-      delta: Number((lstm.delta * 0.98).toFixed(4)),
-      gamma: Number((lstm.gamma * 1.03).toFixed(6)),
-      theta: Number((lstm.theta * 1.02).toFixed(2)),
-      vega: Number((lstm.vega * 0.99).toFixed(2)),
-      modelVersion: 'ulstm-v2.4.1',
-      confidence: 0.81,
-      timestamp,
-    },
-    {
-      model: 'PINN',
-      roleNote: 'Physics-informed neural PDE solver enforcing static no-arbitrage',
-      theoreticalPriceUsd: Number(pinn.price.toFixed(2)),
-      impliedVol: pinnVol,
-      delta: Number((pinn.delta * 0.99).toFixed(4)),
-      gamma: Number((pinn.gamma * 1.01).toFixed(6)),
-      theta: Number((pinn.theta * 1.01).toFixed(2)),
-      vega: Number((pinn.vega * 1.0).toFixed(2)),
-      modelVersion: 'pinn-noarb-v1.9',
-      confidence: 0.88,
-      timestamp,
-    },
-    {
-      model: 'HyperIV',
-      roleNote: 'Set-Embedding (9 refs) + Surface Network (<2ms CPU)',
-      theoreticalPriceUsd: Number(hyper.price.toFixed(2)),
-      impliedVol: hyperVol,
-      delta: Number(position.delta.toFixed(4)),
-      gamma: Number(position.gamma.toFixed(6)),
-      theta: Number(position.theta.toFixed(2)),
-      vega: Number(position.vega.toFixed(2)),
-      modelVersion: 'hyperiv-set9-v3.2.0',
-      confidence: 0.94,
-      timestamp,
-    },
-  ];
-}
-
-/** 6-item pre-action validation checklist */
-export function evaluateActionChecklist(params: {
-  telemetry: TelemetrySnapshot;
-  surfaceStatus: CalibrationStatus;
-  surfaceFreshnessMs: number;
-  selectedPosition: StraddlePosition | undefined;
-  risk: RiskSnapshot;
-  isHalted: boolean;
-  selectedOpportunity?: ArbitrageOpportunity;
-}): ValidationCheckItem[] {
-  const {
-    telemetry,
-    surfaceStatus,
-    surfaceFreshnessMs,
-    selectedPosition,
-    risk,
-    isHalted,
-  } = params;
-
-  const feedConnected: ValidationCheckItem =
-    telemetry.connectionState === 'connected'
-      ? {
-          id: 'feed',
-          label: 'Feed connected',
-          status: 'PASS',
-          explanation: `Deribit/CBOE/Perp feeds connected (${telemetry.feedLatencyUs} us tick-to-trade).`,
-        }
-      : telemetry.connectionState === 'degraded' || telemetry.connectionState === 'reconnecting'
-        ? {
-            id: 'feed',
-            label: 'Feed connected',
-            status: 'WARN',
-            explanation: `Feed state is ${telemetry.connectionState.toUpperCase()}; slippage bounds widened.`,
-          }
-        : {
-            id: 'feed',
-            label: 'Feed connected',
-            status: 'BLOCK',
-            explanation: 'Market data feed disconnected. Simulated action blocked.',
-          };
-
-  const surfaceFresh: ValidationCheckItem =
-    surfaceStatus === '9/9 REFERENCES' && surfaceFreshnessMs < 2000
-      ? {
-          id: 'surface',
-          label: 'Surface fresh',
-          status: 'PASS',
-          explanation: `${surfaceStatus} active, age ${surfaceFreshnessMs} ms (<2000 ms budget).`,
-        }
-      : surfaceStatus === '8/9 REFERENCES' || surfaceStatus === 'STALE'
-        ? {
-            id: 'surface',
-            label: 'Surface fresh',
-            status: 'WARN',
-            explanation: `Surface state is ${surfaceStatus} (${surfaceFreshnessMs} ms). Proceed with caution.`,
-          }
-        : {
-            id: 'surface',
-            label: 'Surface fresh',
-            status: 'BLOCK',
-            explanation: `Surface calibration blocked (${surfaceStatus}).`,
-          };
-
-  const signalAvailable: ValidationCheckItem = selectedPosition
-    ? Math.abs(selectedPosition.ivRvSpread) >= 0.015
-      ? {
-          id: 'signal',
-          label: 'IV/RV signal available',
-          status: 'PASS',
-          explanation: `${selectedPosition.symbol} spread ${(selectedPosition.ivRvSpread * 100).toFixed(2)}v exceeds friction threshold.`,
-        }
-      : {
-          id: 'signal',
-          label: 'IV/RV signal available',
-          status: 'WARN',
-          explanation: `${selectedPosition.symbol} spread ${(selectedPosition.ivRvSpread * 100).toFixed(2)}v is narrow relative to fees.`,
-        }
-    : {
-        id: 'signal',
-        label: 'IV/RV signal available',
-        status: 'BLOCK',
-        explanation: 'No instrument selected.',
-      };
-
-  const marginCheck: ValidationCheckItem = isHalted || risk.thresholdState === 'breach'
-    ? {
-        id: 'margin',
-        label: 'Margin below threshold',
-        status: 'BLOCK',
-        explanation: isHalted
-          ? 'System is HALTED via master circuit breaker.'
-          : `Cash-margin ratio ${(risk.cashMarginRatio * 100).toFixed(1)}% or drawdown breached threshold.`,
-      }
-    : risk.cashMarginRatio >= 0.45 || risk.thresholdState === 'warning'
-      ? {
-          id: 'margin',
-          label: 'Margin below threshold',
-          status: 'WARN',
-          explanation: `Cash-margin ratio ${(risk.cashMarginRatio * 100).toFixed(1)}% approaching 50.0% strict cap.`,
-        }
-      : {
-          id: 'margin',
-          label: 'Margin below threshold',
-          status: 'PASS',
-          explanation: `Cash-margin ratio ${(risk.cashMarginRatio * 100).toFixed(1)}% below strict 50.0% limit.`,
-        };
-
-  const policyCheck: ValidationCheckItem = isHalted
-    ? {
-        id: 'policy',
-        label: 'Policy approved',
-        status: 'BLOCK',
-        explanation: 'OPHR policy gating locked while circuit breaker is HALTED.',
-      }
-    : {
-        id: 'policy',
-        label: 'Policy approved',
-        status: 'PASS',
-        explanation: 'OP-Agent (n=12 TD) & HR-Agent (1-step TD) within risk-aversion envelope.',
-      };
-
-  const simulationOnlyCheck: ValidationCheckItem = {
-    id: 'sim_only',
-    label: 'Action simulation-only',
-    status: 'PASS',
-    explanation: 'No live exchange order, margin transfer, or production execution will occur.',
-  };
-
-  return [
-    feedConnected,
-    surfaceFresh,
-    signalAvailable,
-    marginCheck,
-    policyCheck,
-    simulationOnlyCheck,
-  ];
 }

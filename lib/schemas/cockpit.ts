@@ -1,10 +1,15 @@
 import { z } from 'zod';
 
+export const UNAVAILABLE_PUBLIC_LABEL =
+  'UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE';
+
 export const ConnectionStateSchema = z.enum([
   'connected',
-  'degraded',
   'reconnecting',
+  'degraded',
+  'stale',
   'disconnected',
+  'error',
 ]);
 export type ConnectionState = z.infer<typeof ConnectionStateSchema>;
 
@@ -58,121 +63,143 @@ export const TableDensitySchema = z.enum([
 ]);
 export type TableDensity = z.infer<typeof TableDensitySchema>;
 
-export type StreamEnvelope<T> = {
-  topic: string;
-  sequence: number;
-  emittedAt: string;
-  receivedAt: string;
-  source: string;
-  staleAfterMs: number;
-  payload: T;
-};
+export const DataSourceNameSchema = z.enum(['deribit', 'binance', 'coingecko']);
+export type DataSourceName = z.infer<typeof DataSourceNameSchema>;
 
-export const TelemetrySnapshotSchema = z.object({
-  feedLatencyUs: z.number(),
-  udpMulticastUs: z.number(),
-  hyperIvLatencyMs: z.number(),
-  ophrLatencyMs: z.number(),
-  gpuUtilization: z.number(),
-  packetRate: z.number(),
-  jitterUs: z.number(),
-  reconnectCount: z.number().int(),
-  droppedMessages: z.number().int(),
-  staleDurationMs: z.number(),
-  dpdkRdmaStatus: z.enum(['NORMAL', 'DEGRADED', 'BREACH']),
-  dmaRoutingStatus: z.enum(['NORMAL', 'DEGRADED', 'BREACH']),
-  fpgaNicStatus: z.enum(['NORMAL', 'DEGRADED', 'BREACH']),
-  cppRustEngineStatus: z.enum(['NORMAL', 'DEGRADED', 'HALTED']),
-  deribitFeed: ConnectionStateSchema,
-  cboeFeed: ConnectionStateSchema,
-  perpFeed: ConnectionStateSchema,
-  connectionState: ConnectionStateSchema,
+export const FreshnessSchema = z.object({
+  source: DataSourceNameSchema,
+  receivedAt: z.string(),
+  emittedAt: z.string().optional(),
+  ageMs: z.number(),
+  staleAfterMs: z.number(),
+  state: ConnectionStateSchema,
+  error: z.string().optional(),
 });
-export type TelemetrySnapshot = z.infer<typeof TelemetrySnapshotSchema>;
+export type Freshness = z.infer<typeof FreshnessSchema>;
 
-export const RiskSnapshotSchema = z.object({
-  portfolioNetValue: z.number(),
-  cashAvailable: z.number(),
-  dailyPnl: z.number(),
-  unrealizedGammaPnl: z.number(),
-  realizedGammaPnl: z.number(),
-  maintenanceMargin: z.number(),
-  contingencyMargin: z.number(),
-  cashMarginRatio: z.number(),
-  maximumLoss: z.number(),
-  maxLossScenarioLabel: z.string(),
-  drawdown: z.number(),
-  maxDrawdownLimit: z.number(),
-  deleverageThreshold: z.number(),
-  cashMarginStrictLimit: z.number(),
-  drawdownCircuitLimit: z.number(),
-  thresholdState: ThresholdStateSchema,
-  triggerReason: z.string(),
-  lastUpdated: z.string(),
+export const LiveOptionQuoteSchema = z.object({
+  source: z.literal('deribit'),
+  instrumentName: z.string(),
+  underlying: z.enum(['BTC', 'ETH']),
+  optionType: z.enum(['call', 'put']),
+  strike: z.number(),
+  expiry: z.string(),
+  expirationTimestamp: z.number(),
+  maturityYears: z.number(),
+  forwardPrice: z.number().optional(),
+  indexPrice: z.number().optional(),
+  logMoneyness: z.number().optional(),
+  bid: z.number().optional(),
+  ask: z.number().optional(),
+  last: z.number().optional(),
+  mark: z.number().optional(),
+  markUsd: z.number().optional(),
+  bidUsd: z.number().optional(),
+  askUsd: z.number().optional(),
+  impliedVolatility: z.number().optional(),
+  bidIv: z.number().optional(),
+  askIv: z.number().optional(),
+  delta: z.number().optional(),
+  gamma: z.number().optional(),
+  theta: z.number().optional(),
+  vega: z.number().optional(),
+  rho: z.number().optional(),
+  openInterest: z.number().optional(),
+  volume24h: z.number().optional(),
+  volumeUsd24h: z.number().optional(),
+  bidAskSpreadBps: z.number().optional(),
+  timestamp: z.string(),
+  freshness: FreshnessSchema,
 });
-export type RiskSnapshot = z.infer<typeof RiskSnapshotSchema>;
+export type LiveOptionQuote = z.infer<typeof LiveOptionQuoteSchema>;
 
-export const StraddlePositionSchema = z.object({
+export const LiveUnderlyingQuoteSchema = z.object({
+  source: z.enum(['binance', 'deribit', 'coingecko']),
   symbol: z.string(),
   underlying: z.enum(['BTC', 'ETH']),
-  expiry: z.string(),
-  strike: z.number(),
-  forwardPrice: z.number(),
-  logMoneyness: z.number(),
-  maturityYears: z.number(),
-  side: z.enum(['LONG_STRADDLE', 'SHORT_STRADDLE']),
-  quantity: z.number(),
-  iv: z.number(),
-  rv: z.number(),
-  predictedRv: z.number(),
-  ivRvSpread: z.number(),
-  delta: z.number(),
-  gamma: z.number(),
-  theta: z.number(),
-  vega: z.number(),
-  vanna: z.number(),
-  volga: z.number(),
-  liquidityScore: z.number(),
-  bidAskSpreadBps: z.number(),
-  markPriceUsd: z.number(),
-  dailyPnlUsd: z.number(),
-  gammaPnlUsd: z.number(),
-  status: z.enum(['ACTIVE', 'HEDGING', 'DEGRADED', 'PAUSED']),
-  isReference: z.boolean(),
+  price: z.number().optional(),
+  bid: z.number().optional(),
+  ask: z.number().optional(),
+  volume24h: z.number().optional(),
+  change24hPct: z.number().optional(),
+  timestamp: z.string(),
+  freshness: FreshnessSchema,
 });
-export type StraddlePosition = z.infer<typeof StraddlePositionSchema>;
+export type LiveUnderlyingQuote = z.infer<typeof LiveUnderlyingQuoteSchema>;
 
-export const ReferenceStatusSchema = z.enum([
-  'PRESENT',
-  'MISSING',
-  'STALE',
-  'REJECTED',
-]);
-export type ReferenceStatus = z.infer<typeof ReferenceStatusSchema>;
+export type RealizedVolEstimate = {
+  underlying: 'BTC' | 'ETH';
+  rv: number | null;
+  windowLength: string;
+  samplingInterval: string;
+  sampleCount: number;
+  annualizationMethod: string;
+  calculatedAt: string | null;
+  source: string;
+  status: 'READY' | 'INSUFFICIENT_SAMPLES' | 'UNAVAILABLE';
+};
 
-export const ReferenceContractSchema = z.object({
-  index: z.number().int().min(1).max(9),
-  symbol: z.string(),
-  strike: z.number(),
-  logMoneyness: z.number(),
-  maturityDays: z.number(),
-  maturityYears: z.number(),
-  iv: z.number(),
-  bidIv: z.number(),
-  askIv: z.number(),
-  status: ReferenceStatusSchema,
-  ageMs: z.number(),
-  embeddingWeight: z.number(),
-});
-export type ReferenceContract = z.infer<typeof ReferenceContractSchema>;
+export type UnderlyingBar = {
+  openTimeMs: number;
+  closeTimeMs: number;
+  closePrice: number;
+  label: string;
+  rollingRv: number | null;
+};
 
-export type CalibrationStatus =
-  | '9/9 REFERENCES'
-  | '8/9 REFERENCES'
-  | 'STALE'
-  | 'CALIBRATION BLOCKED';
+export type OrderBookLevel = {
+  level: number;
+  bidPrice: number | null;
+  bidSize: number | null;
+  askPrice: number | null;
+  askSize: number | null;
+};
 
-export type InterpolationMode = 'SURFACE_NET' | 'BILINEAR' | 'CUBIC_SPLINE';
+export type OrderBookSnapshot = {
+  instrumentName: string;
+  source: 'deribit';
+  levels: OrderBookLevel[];
+  bestBid: number | null;
+  bestAsk: number | null;
+  midpoint: number | null;
+  spreadPct: number | null;
+  timestamp: string | null;
+  freshness: Freshness | null;
+};
+
+export type PublicTradeRecord = {
+  id: string;
+  source: 'deribit' | 'binance';
+  instrumentName: string;
+  price: number;
+  amount: number;
+  direction: 'buy' | 'sell';
+  iv?: number;
+  timestamp: string;
+};
+
+export type ProviderHealthSnapshot = {
+  source: DataSourceName;
+  endpoint: string;
+  state: ConnectionState;
+  lastReceivedAt: string | null;
+  lastEmittedAt: string | null;
+  ageMs: number | null;
+  staleAfterMs: number;
+  receiveLatencyMs: number | null;
+  reconnectCount: number;
+  messageCount: number;
+  validationErrorCount: number;
+  lastError: string | null;
+};
+
+export type SurfacePointClass =
+  | 'OBSERVED'
+  | 'INTERPOLATED'
+  | 'EXTRAPOLATED'
+  | 'MISSING';
+
+export type InterpolationMode = 'BILINEAR' | 'NEAREST';
 
 export type SurfaceConfig = {
   kMin: number;
@@ -183,156 +210,87 @@ export type SurfaceConfig = {
   showReferences: boolean;
   opacity: number;
   interpolation: InterpolationMode;
-};
-
-export type SurfacePointSummary = {
-  modelVersion: string;
-  calibrationTimestamp: string;
-  dataFreshnessMs: number;
-  cpuGenerationMs: number;
-  status: CalibrationStatus;
-  activeReferences: number;
-  callSurfaceR2: number;
-  callOptionMae: number;
+  underlyingFilter: 'BTC' | 'ETH';
 };
 
 export type SurfaceGridData = {
   kAxis: Float32Array;
   tAxis: Float32Array;
-  sigmaFlat: Float32Array;
+  sigmaFlat: Float32Array; // NaN for MISSING cells
+  classFlat: Uint8Array; // 0=MISSING, 1=OBSERVED, 2=INTERPOLATED, 3=EXTRAPOLATED
   nx: number;
   ny: number;
-  calendarSeries: Array<{
+  observedCount: number;
+  interpolatedCount: number;
+  extrapolatedCount: number;
+  missingCount: number;
+  observedPoints: Array<{
+    instrumentName: string;
     k: number;
-    label: string;
-    points: Array<{ t: number; totalVariance: number }>;
-    hasViolation: boolean;
-  }>;
-  butterflyDensity: Array<{
-    maturityLabel: string;
     t: number;
-    points: Array<{ k: number; density: number }>;
-    minDensity: number;
+    iv: number;
+    spreadBps?: number;
+  }>;
+  calendarSeries: Array<{
+    kBucketLabel: string;
+    points: Array<{ t: number; expiry: string; iv: number; totalVariance: number }>;
     hasViolation: boolean;
   }>;
-  residualBins: Array<{
+  butterflyDensity: {
+    expiry: string | null;
+    t: number | null;
+    points: Array<{ k: number; strike: number; iv: number; density: number }>;
+    minDensity: number | null;
+    hasViolation: boolean;
+    reason?: string;
+  };
+  coverageBins: Array<{
     kLabel: string;
     tLabel: string;
     kIndex: number;
     tIndex: number;
-    maeVolPts: number;
+    avgSpreadBps: number | null;
+    avgIv: number | null;
     sampleCount: number;
   }>;
 };
 
-export type OpSignalValue = 1 | -1 | 0;
-
-export type OpTradeRecord = {
-  id: string;
-  timestamp: string;
-  symbol: string;
-  signal: OpSignalValue;
-  entrySpread: number;
-  holdingHours: number;
-  realizedContributionUsd: number;
-  status: 'CLOSED' | 'OPEN' | 'SIMULATED';
-};
-
-export type OpAgentState = {
-  signal: OpSignalValue;
-  signalLabel: 'Long Gamma (+1)' | 'Short Gamma (-1)' | 'Neutral (0)';
-  currentIvRvSpread: number;
-  predictedRv: number;
-  confidence: number;
-  regime: 'Vol Compression' | 'Vol Expansion' | 'Mean-Reverting' | 'Fat-Tail Regime';
-  targetInstruments: string[];
-  holdingTimeHours: number;
-  realizedContributionUsd: number;
-  policyVersion: string;
-  tdContext: string;
-  nStepHorizon: number;
-  tradeHistory: OpTradeRecord[];
-};
-
-export type HedgeExecutionRecord = {
-  id: string;
-  timestamp: string;
-  instrument: string;
-  perpSymbol: string;
-  deltaBefore: number;
-  deltaAfter: number;
-  hedgeQty: number;
-  execPrice: number;
-  slippageBps: number;
-  policy: 'Price-based' | 'Delta-based' | 'Deep Hedger';
-  simulated: true;
-};
-
-export type HrAgentState = {
-  activePolicy: 'Price-based' | 'Delta-based' | 'Deep Hedger';
-  candidateModelCount: number;
-  routingIntervalMs: number;
-  lastDecisionTimestamp: string;
-  currentDelta: number;
-  targetDelta: number;
-  riskAversionLambda: number;
-  tdContext: string;
-  hedgeExecutions: HedgeExecutionRecord[];
-};
-
-export type PnlAttribution = {
-  deltaVega: number;
-  realizedGamma: number;
-  unrealizedGamma: number;
-  theta: number;
-  transactionCosts: number;
-  slippageMisspecification: number;
-  residual: number;
-  total: number;
-  volArbitrageAlpha: number;
-  unhedgedDirectionalExposure: number;
-};
-
-export type ModelName = 'Black-Scholes (BSM)' | 'Universal LSTM' | 'PINN' | 'HyperIV';
+export type ModelName =
+  | 'Black-Scholes (BSM)'
+  | 'Universal LSTM'
+  | 'PINN'
+  | 'HyperIV';
 
 export type ModelPricingRow = {
   model: ModelName;
+  available: boolean;
   roleNote: string;
-  theoreticalPriceUsd: number;
-  impliedVol: number;
-  delta: number;
-  gamma: number;
-  theta: number;
-  vega: number;
+  theoreticalPriceUsd: number | null;
+  impliedVol: number | null;
+  delta: number | null;
+  gamma: number | null;
+  theta: number | null;
+  vega: number | null;
   modelVersion: string;
-  confidence: number;
-  timestamp: string;
+  confidence: string;
+  timestamp: string | null;
 };
 
-export type ArbitrageOpportunity = {
+export type HypotheticalContract = {
   id: string;
-  contract: string;
+  instrumentName: string;
   underlying: 'BTC' | 'ETH';
+  optionType: 'call' | 'put';
+  strike: number;
+  maturityYears: number;
+  quantity: number;
   iv: number;
-  predictedRv: number;
-  discrepancy: number;
-  direction: 'SHORT VOL' | 'LONG VOL';
-  confidence: number;
-  expectedEdgeBps: number;
-  winRate: number;
-  profitLossRatio: number;
-  liquidityScore: number;
-  transactionCostBps: number;
-  slippageBps: number;
-  marginImpactUsd: number;
-  simulationTag: 'SIMULATED' | 'RESEARCH ONLY';
 };
 
 export type StressCell = {
   priceShockPct: number;
   volShockPct: number;
   pnlUsd: number;
-  marginImpactUsd: number;
   isMaxLoss: boolean;
 };
 
@@ -349,10 +307,9 @@ export type PipelineStage = {
   stage: number;
   name: string;
   detail: string;
-  status: 'NORMAL' | 'DEGRADED' | 'BREACH' | 'HALTED';
-  timestamp: string;
-  latencyMs: number;
-  targetMs: number;
+  status: 'LIVE' | 'DEGRADED' | 'UNAVAILABLE' | 'HALTED';
+  timestamp: string | null;
+  latencyMs: number | null;
   failureReason: string | null;
 };
 
@@ -361,14 +318,14 @@ export type AlertSeverity = 'CRITICAL' | 'WARNING' | 'INFO';
 export type AlertItem = {
   id: string;
   severity: AlertSeverity;
-  stateLabel: 'NORMAL' | 'DEGRADED' | 'BREACH' | 'HALTED';
+  stateLabel: 'NORMAL' | 'DEGRADED' | 'BREACH' | 'HALTED' | 'UNAVAILABLE';
   module: ModuleId;
   source: string;
   symbol: string;
   title: string;
   message: string;
   timestamp: string;
-  freshnessMs: number;
+  freshnessMs: number | null;
   acknowledged: boolean;
   acknowledgedAt: string | null;
 };
@@ -378,18 +335,16 @@ export type AuditEvent = {
   timestamp: string;
   category:
     | 'KILL_SWITCH'
-    | 'SIM_HEDGE'
-    | 'STRATEGY_PAUSE'
-    | 'RESEARCH_TICKET'
+    | 'PROVIDER_EVENT'
+    | 'VALIDATION_ERROR'
+    | 'STRESS_SCENARIO'
     | 'ALERT_ACK'
-    | 'ROADMAP_CHANGE'
-    | 'LAYOUT_CHANGE'
-    | 'RISK_EVENT';
+    | 'LAYOUT_CHANGE';
   actor: string;
   symbol: string;
   summary: string;
   details: string;
-  simulationOnly: true;
+  readOnly: true;
 };
 
 export type ResearchMetric = {
@@ -397,46 +352,9 @@ export type ResearchMetric = {
   label: string;
   currentDisplay: string;
   targetDisplay: string;
-  numericValue: number;
-  targetValue: number;
-  comparator: '>' | '<' | '=';
-  status: 'PASS' | 'WARN' | 'BREACH';
+  status: 'PASS' | 'WARN' | 'UNAVAILABLE';
   window: string;
-  timestamp: string;
-};
-
-export type ValidationCheckStatus = 'PASS' | 'WARN' | 'BLOCK';
-
-export type ValidationCheckItem = {
-  id: string;
-  label: string;
-  status: ValidationCheckStatus;
-  explanation: string;
-};
-
-export type InstrumentTickPoint = {
-  ts: string;
-  label: string;
-  iv: number;
-  rv: number;
-  markPrice: number;
-  spreadBps: number;
-};
-
-export type LiquidityLevel = {
-  level: number;
-  bidVol: number;
-  bidPrice: number;
-  bidSize: number;
-  askVol: number;
-  askPrice: number;
-  askSize: number;
-};
-
-export type PanelDescriptor = {
-  id: string;
-  title: string;
-  critical?: boolean;
+  timestamp: string | null;
 };
 
 export type WorkspaceLayoutState = {
@@ -445,8 +363,8 @@ export type WorkspaceLayoutState = {
   collapsedPanels: Record<string, boolean>;
   widePanels: Record<string, boolean>;
   tableDensity: TableDensity;
-  chartRange: '1H' | '1D' | '1W';
-  chartPreset: 'Default' | 'Surface' | 'Residual' | 'Stress';
+  chartRange: '15m' | '1h' | '4h';
+  chartPreset: 'Default' | 'Surface' | 'Coverage' | 'Stress';
   showRvSeries: boolean;
   showSpreadOverlay: boolean;
   normalizeSeries: boolean;

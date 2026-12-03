@@ -1,15 +1,17 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { createMockStreamProvider } from '@/lib/streams/mockProvider';
+import { startPublicDataConnections } from '@/lib/providers/liveDataManager';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
+import type { OperatingMode, OrderRecord, PlatformFeatureFlags } from '@/server/types/domain';
 import { TelemetryHeader } from '@/components/shell/TelemetryHeader';
 import { SidebarNav, NAV_ITEMS } from '@/components/shell/SidebarNav';
 import { BottomAlertRail } from '@/components/shell/BottomAlertRail';
 import { KillSwitchDialog } from '@/components/shell/KillSwitchDialog';
+import { AuthSessionModal } from '@/components/shell/AuthSessionModal';
 import {
-  ActionChecklistModal,
   AlertDrawer,
   ResearchMetricsDrawer,
   ShortcutHelpModal,
@@ -18,44 +20,98 @@ import { ErrorBoundary } from '@/components/primitives/ErrorBoundary';
 
 export function CockpitShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const managerRef = useRef<ReturnType<typeof startPublicDataConnections> | null>(null);
+  const prevSymbolRef = useRef<string>('');
+  const prevRangeRef = useRef<'15m' | '1h' | '4h'>('1h');
+
+  const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
+  const chartRange = useCockpitStore((s) => s.layout.chartRange);
   const hydrateLayoutFromStorage = useCockpitStore((s) => s.hydrateLayoutFromStorage);
-  const applyTelemetryEnvelope = useCockpitStore((s) => s.applyTelemetryEnvelope);
-  const applyMarketTick = useCockpitStore((s) => s.applyMarketTick);
   const requestSearchFocus = useCockpitStore((s) => s.requestSearchFocus);
   const resetSurfaceView = useCockpitStore((s) => s.resetSurfaceView);
   const setAlertDrawerOpen = useCockpitStore((s) => s.setAlertDrawerOpen);
   const setShortcutHelpOpen = useCockpitStore((s) => s.setShortcutHelpOpen);
   const setKillSwitchDialogOpen = useCockpitStore((s) => s.setKillSwitchDialogOpen);
   const setResearchMetricsOpen = useCockpitStore((s) => s.setResearchMetricsOpen);
-  const closeSimulatedAction = useCockpitStore((s) => s.closeSimulatedAction);
 
-  // Hydrate saved non-destructive layout settings from localStorage
+  const refreshSessionAndMode = usePlatformStore((s) => s.refreshSessionAndMode);
+  const refreshWorkspaceBackend = usePlatformStore((s) => s.refreshWorkspaceBackend);
+  const applyModeSnapshot = usePlatformStore((s) => s.applyModeSnapshot);
+  const upsertOrderFromSse = usePlatformStore((s) => s.upsertOrderFromSse);
+  const setAuthModalOpen = usePlatformStore((s) => s.setAuthModalOpen);
+
   useEffect(() => {
     hydrateLayoutFromStorage();
-  }, [hydrateLayoutFromStorage]);
+    void refreshSessionAndMode();
+  }, [hydrateLayoutFromStorage, refreshSessionAndMode]);
 
-  // Connect RxJS deterministic mock stream provider with rAF-coalesced visual updates
+  // Connect to backend SSE gateway (/api/stream) for real-time mode, order, and risk events
   useEffect(() => {
-    const provider = createMockStreamProvider(20261203);
-    let rafId: number | null = null;
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/stream');
 
-    const telSub = provider.telemetry$(1800).subscribe((env) => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        applyTelemetryEnvelope(env.payload, env.sequence);
-      });
+    es.addEventListener('mode_change', (ev) => {
+      try {
+        const snap = JSON.parse((ev as MessageEvent).data) as {
+          operatingMode: OperatingMode;
+          modeLabel: string;
+          featureFlags: PlatformFeatureFlags;
+          haltReason: string | null;
+        };
+        applyModeSnapshot(snap);
+      } catch {
+        // Ignore malformed SSE frame
+      }
     });
 
-    const mktSub = provider.marketTick$(2600).subscribe((env) => {
-      applyMarketTick(env.payload);
+    es.addEventListener('order_update', (ev) => {
+      try {
+        const order = JSON.parse((ev as MessageEvent).data) as OrderRecord;
+        upsertOrderFromSse(order);
+      } catch {
+        // Ignore
+      }
     });
+
+    const refreshOnEvent = () => {
+      void refreshWorkspaceBackend();
+    };
+    es.addEventListener('reconciliation_update', refreshOnEvent);
+    es.addEventListener('circuit_breaker', refreshOnEvent);
+    es.addEventListener('strategy_update', refreshOnEvent);
 
     return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      telSub.unsubscribe();
-      mktSub.unsubscribe();
+      es.close();
     };
-  }, [applyTelemetryEnvelope, applyMarketTick]);
+  }, [applyModeSnapshot, refreshWorkspaceBackend, upsertOrderFromSse]);
+
+  // Start real public market-data connections (Deribit WS/REST, Binance WS/REST, CoinGecko REST)
+  useEffect(() => {
+    const manager = startPublicDataConnections();
+    managerRef.current = manager;
+    return () => {
+      manager.stop();
+      managerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedSymbol) return;
+    if (prevSymbolRef.current !== selectedSymbol) {
+      managerRef.current?.updateSelectedInstrument(
+        prevSymbolRef.current || null,
+        selectedSymbol
+      );
+      prevSymbolRef.current = selectedSymbol;
+    }
+  }, [selectedSymbol]);
+
+  useEffect(() => {
+    if (prevRangeRef.current !== chartRange) {
+      managerRef.current?.refreshKlines(chartRange);
+      prevRangeRef.current = chartRange;
+    }
+  }, [chartRange]);
 
   // Global keyboard shortcuts (/, 1-6, R, A, Esc, ?)
   useEffect(() => {
@@ -73,7 +129,7 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
         setAlertDrawerOpen(false);
         setShortcutHelpOpen(false);
         setResearchMetricsOpen(false);
-        closeSimulatedAction();
+        setAuthModalOpen(false);
         return;
       }
 
@@ -84,19 +140,16 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
         requestSearchFocus();
         return;
       }
-
       if (e.key === '?') {
         e.preventDefault();
         setShortcutHelpOpen(true);
         return;
       }
-
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         resetSurfaceView();
         return;
       }
-
       if (e.key === 'a' || e.key === 'A') {
         e.preventDefault();
         setAlertDrawerOpen(true);
@@ -116,11 +169,11 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    closeSimulatedAction,
     requestSearchFocus,
     resetSurfaceView,
     router,
     setAlertDrawerOpen,
+    setAuthModalOpen,
     setKillSwitchDialogOpen,
     setResearchMetricsOpen,
     setShortcutHelpOpen,
@@ -139,23 +192,18 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex flex-1 min-h-0">
         <SidebarNav />
-        <main
-          id="cockpit-main"
-          className="flex-1 min-w-0 overflow-y-auto p-3"
-        >
-          <ErrorBoundary moduleName="Cockpit Workspace">
-            {children}
-          </ErrorBoundary>
+        <main id="cockpit-main" className="flex-1 min-w-0 overflow-y-auto p-3">
+          <ErrorBoundary moduleName="Cockpit Workspace">{children}</ErrorBoundary>
         </main>
       </div>
 
       <BottomAlertRail />
 
       <KillSwitchDialog />
+      <AuthSessionModal />
       <AlertDrawer />
       <ShortcutHelpModal />
       <ResearchMetricsDrawer />
-      <ActionChecklistModal />
     </div>
   );
 }

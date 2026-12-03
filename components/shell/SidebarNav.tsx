@@ -93,13 +93,13 @@ export function SidebarNav() {
       {!collapsed && (
         <div className="p-2 border-t border-[var(--border-subtle)] text-[11px] space-y-1">
           <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-            Linked Instrument
+            Linked Contract
           </div>
           <div className="font-mono-num text-[var(--cyan-hyperiv)] truncate">
-            {selectedSymbol}
+            {selectedSymbol || 'Discovering...'}
           </div>
           <div className="text-[10px] text-[var(--text-muted)]">
-            Research &amp; Simulation Only
+            Read-Only Public Data · No Execution
           </div>
         </div>
       )}

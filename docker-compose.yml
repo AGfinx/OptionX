@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: hyperiv
+      POSTGRES_USER: hyperiv
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-replace-in-staging-secret-manager}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hyperiv"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+
+  cockpit:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgres://hyperiv:${POSTGRES_PASSWORD:-replace-in-staging-secret-manager}@postgres:5432/hyperiv
+      REDIS_URL: redis://redis:6379
+      FEATURE_CONTROLLED_LIVE_TRADING: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+volumes:
+  pgdata:

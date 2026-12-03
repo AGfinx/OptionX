@@ -4,29 +4,23 @@ import React, { useEffect, useRef } from 'react';
 import {
   Activity,
   Award,
-  Cpu,
   HelpCircle,
+  KeyRound,
   LayoutGrid,
   OctagonX,
   RotateCcw,
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import {
-  formatLatencyUs,
-  formatPct,
-  formatSignedUsd,
-  formatUsd,
-} from '@/lib/formatters';
+import { formatUsd } from '@/lib/formatters';
 import type {
-  DataViewState,
+  ConnectionState,
   LayoutPresetId,
   TableDensity,
 } from '@/lib/schemas/cockpit';
-import {
-  PRESET_LAYOUTS,
-  useCockpitStore,
-} from '@/state/useCockpitStore';
+import type { OperatingMode } from '@/server/types/domain';
+import { PRESET_LAYOUTS, useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
 
 export function TelemetryHeader() {
@@ -34,15 +28,12 @@ export function TelemetryHeader() {
 
   const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
   const symbolSearchQuery = useCockpitStore((s) => s.symbolSearchQuery);
-  const straddles = useCockpitStore((s) => s.straddles);
+  const options = useCockpitStore((s) => s.options);
+  const underlyings = useCockpitStore((s) => s.underlyings);
   const selectSymbol = useCockpitStore((s) => s.selectSymbol);
   const setSymbolSearchQuery = useCockpitStore((s) => s.setSymbolSearchQuery);
-  const telemetry = useCockpitStore((s) => s.telemetry);
-  const risk = useCockpitStore((s) => s.risk);
-  const isHalted = useCockpitStore((s) => s.isHalted);
-  const roadmapPhase = useCockpitStore((s) => s.roadmapPhase);
-  const dataViewState = useCockpitStore((s) => s.dataViewState);
-  const setDataViewState = useCockpitStore((s) => s.setDataViewState);
+  const providerHealth = useCockpitStore((s) => s.providerHealth);
+  const localHalted = useCockpitStore((s) => s.isHalted);
   const layout = useCockpitStore((s) => s.layout);
   const applyLayoutPreset = useCockpitStore((s) => s.applyLayoutPreset);
   const setTableDensity = useCockpitStore((s) => s.setTableDensity);
@@ -53,6 +44,15 @@ export function TelemetryHeader() {
   const setShortcutHelpOpen = useCockpitStore((s) => s.setShortcutHelpOpen);
   const searchFocusNonce = useCockpitStore((s) => s.searchFocusNonce);
 
+  const authenticated = usePlatformStore((s) => s.authenticated);
+  const session = usePlatformStore((s) => s.session);
+  const organization = usePlatformStore((s) => s.organization);
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
+  const modeLabel = usePlatformStore((s) => s.modeLabel);
+  const account = usePlatformStore((s) => s.account);
+  const switchMode = usePlatformStore((s) => s.switchMode);
+  const setAuthModalOpen = usePlatformStore((s) => s.setAuthModalOpen);
+
   useEffect(() => {
     if (searchFocusNonce > 0) {
       searchRef.current?.focus();
@@ -60,32 +60,41 @@ export function TelemetryHeader() {
     }
   }, [searchFocusNonce]);
 
-  const feedTone = (state: string) =>
+  const feedTone = (state: ConnectionState) =>
     state === 'connected'
       ? 'normal'
-      : state === 'degraded' || state === 'reconnecting'
+      : state === 'degraded' || state === 'reconnecting' || state === 'stale'
         ? 'warning'
         : 'breach';
 
-  const cbTone = isHalted
-    ? 'halted'
-    : risk.thresholdState === 'breach'
-      ? 'breach'
-      : risk.thresholdState === 'warning'
-        ? 'warning'
-        : 'normal';
+  const modeTone =
+    operatingMode === 'HALTED' || localHalted
+      ? 'halted'
+      : operatingMode === 'CONTROLLED_LIVE_TRADING'
+        ? 'breach'
+        : operatingMode === 'PAPER_TRADING'
+          ? 'warning'
+          : 'normal';
 
-  const cbLabel = isHalted
-    ? 'HALTED'
-    : risk.thresholdState === 'breach'
-      ? 'BREACH'
-      : risk.thresholdState === 'warning'
-        ? 'DEGRADED'
-        : 'NORMAL';
+  const displayModeLabel = localHalted ? 'SYSTEM HALTED' : modeLabel;
+
+  const deribitLat = providerHealth.deribit.receiveLatencyMs;
+  const deribitAge = providerHealth.deribit.ageMs;
+  const btcSpot = underlyings.BTC?.price ?? underlyings.BTC_CG?.price;
+  const ethSpot = underlyings.ETH?.price ?? underlyings.ETH_CG?.price;
+
+  const selectOptions = options.slice(0, 80);
+  if (
+    selectedSymbol &&
+    !selectOptions.some((o) => o.instrumentName === selectedSymbol)
+  ) {
+    const match = options.find((o) => o.instrumentName === selectedSymbol);
+    if (match) selectOptions.unshift(match);
+  }
 
   return (
     <header className="border-b border-[var(--border)] bg-[var(--bg-panel)] px-3 py-1.5 select-none">
-      {/* Row 1: Identity, Simulation Disclaimer, Search, Workspace Controls, Kill Switch */}
+      {/* Row 1: Identity, Prominent Operating Mode, Auth/RBAC Context, Search, Layout, Kill Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 pr-2 border-r border-[var(--border)]">
@@ -97,20 +106,43 @@ export function TelemetryHeader() {
             </span>
           </div>
 
-          <StatusBadge
-            label="SIMULATED / RESEARCH ONLY"
-            tone="cyan"
-            compact
-            title="All market data, models, telemetry, and actions are deterministic simulations."
-          />
-          <StatusBadge
-            label={roadmapPhase.replace('_', ' ')}
-            tone="muted"
-            compact
-            title="Current product roadmap state (configurable in Diagnostics)"
-          />
+          {/* Prominent Operating Mode Badge */}
+          <StatusBadge label={displayModeLabel} tone={modeTone} compact />
 
-          {/* Symbol Search & Context Selector */}
+          {/* Server-Backed Mode Selector (server-enforced RBAC) */}
+          {authenticated && (
+            <select
+              aria-label="Operating Mode Selector"
+              value={operatingMode}
+              onChange={(e) => {
+                void switchMode(e.target.value as OperatingMode);
+              }}
+              className="h-6 rounded border border-[var(--border)] bg-[var(--bg-base)] px-1.5 text-[10px] font-mono-num text-[var(--text-primary)] focus:outline-none"
+            >
+              <option value="READ_ONLY">READ_ONLY</option>
+              <option value="PAPER_TRADING">PAPER_TRADING</option>
+              <option value="CONTROLLED_LIVE_TRADING">CONTROLLED_LIVE_TRADING</option>
+              <option value="HALTED">HALTED</option>
+            </select>
+          )}
+
+          {/* Auth / Organization / Role Context Button */}
+          <button
+            type="button"
+            onClick={() => setAuthModalOpen(true)}
+            className="inline-flex h-6 items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 text-[11px] font-mono-num hover:border-[var(--cyan-hyperiv)]"
+          >
+            <KeyRound className="h-3 w-3 text-[var(--cyan-hyperiv)]" aria-hidden="true" />
+            {authenticated ? (
+              <span>
+                {session?.role} · {organization?.orgId}
+              </span>
+            ) : (
+              <span>Sign In (RBAC)</span>
+            )}
+          </button>
+
+          {/* Symbol Search & Active Deribit Instrument Selector */}
           <div className="flex items-center gap-1.5 ml-1">
             <div className="relative">
               <Search
@@ -124,7 +156,7 @@ export function TelemetryHeader() {
                 onChange={(e) => setSymbolSearchQuery(e.target.value)}
                 placeholder="Filter symbol (/)"
                 aria-label="Filter symbol search"
-                className="h-6 w-36 sm:w-44 rounded border border-[var(--border)] bg-[var(--bg-base)] pl-6 pr-2 text-[11px] font-mono-num text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--cyan-hyperiv)] focus:outline-none"
+                className="h-6 w-32 sm:w-40 rounded border border-[var(--border)] bg-[var(--bg-base)] pl-6 pr-2 text-[11px] font-mono-num text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--cyan-hyperiv)] focus:outline-none"
               />
             </div>
 
@@ -136,29 +168,33 @@ export function TelemetryHeader() {
               value={selectedSymbol}
               onChange={(e) => selectSymbol(e.target.value)}
               aria-label="Active Instrument Context"
-              className="h-6 rounded border border-[var(--cyan-hyperiv)]/45 bg-[var(--bg-base)] px-2 text-[11px] font-mono-num text-[var(--cyan-hyperiv)] focus:outline-none"
+              className="h-6 max-w-44 rounded border border-[var(--cyan-hyperiv)]/45 bg-[var(--bg-base)] px-2 text-[11px] font-mono-num text-[var(--cyan-hyperiv)] focus:outline-none"
             >
-              {straddles.map((s) => (
-                <option key={s.symbol} value={s.symbol}>
-                  {s.symbol}
-                </option>
-              ))}
+              {selectOptions.length === 0 ? (
+                <option value="">Discovering options...</option>
+              ) : (
+                selectOptions.map((o) => (
+                  <option key={o.instrumentName} value={o.instrumentName}>
+                    {o.instrumentName}
+                  </option>
+                ))
+              )}
             </select>
           </div>
         </div>
 
-        {/* Workspace Controls + Kill Switch */}
+        {/* Workspace Controls + Global Kill Switch */}
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-1.5 py-0.5">
             <LayoutGrid className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
             <label htmlFor="layout-preset-select" className="sr-only">
-              Saved Demo Layout
+              Saved Layout
             </label>
             <select
               id="layout-preset-select"
               value={layout.preset}
               onChange={(e) => applyLayoutPreset(e.target.value as LayoutPresetId)}
-              aria-label="Saved Demo Layout"
+              aria-label="Saved Layout"
               className="bg-transparent text-[11px] text-[var(--text-primary)] focus:outline-none"
             >
               {Object.entries(PRESET_LAYOUTS).map(([id, cfg]) => (
@@ -168,10 +204,7 @@ export function TelemetryHeader() {
               ))}
             </select>
             {layout.savedLocallyAt && (
-              <span
-                className="text-[10px] text-[var(--green-profit)] font-mono-num border-l border-[var(--border)] pl-1.5"
-                title={`Display preferences saved locally at ${layout.savedLocallyAt}`}
-              >
+              <span className="text-[10px] text-[var(--green-profit)] font-mono-num border-l border-[var(--border)] pl-1.5">
                 Saved locally
               </span>
             )}
@@ -197,35 +230,6 @@ export function TelemetryHeader() {
             </select>
           </div>
 
-          <div className="flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-1.5 py-0.5">
-            <span className="text-[10px] text-[var(--text-muted)] uppercase">Sim Feed</span>
-            <select
-              value={dataViewState}
-              onChange={(e) => setDataViewState(e.target.value as DataViewState)}
-              aria-label="Simulated Feed State"
-              className="bg-transparent text-[11px] font-mono-num text-[var(--text-primary)] focus:outline-none"
-            >
-              <option value="ready" className="bg-[var(--bg-panel)]">
-                CONNECTED
-              </option>
-              <option value="stale" className="bg-[var(--bg-panel)]">
-                STALE
-              </option>
-              <option value="disconnected" className="bg-[var(--bg-panel)]">
-                DISCONNECTED
-              </option>
-              <option value="loading" className="bg-[var(--bg-panel)]">
-                LOADING
-              </option>
-              <option value="empty" className="bg-[var(--bg-panel)]">
-                EMPTY
-              </option>
-              <option value="error" className="bg-[var(--bg-panel)]">
-                ERROR
-              </option>
-            </select>
-          </div>
-
           <button
             type="button"
             onClick={resetWorkspaceLayout}
@@ -234,7 +238,7 @@ export function TelemetryHeader() {
             className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--cyan-hyperiv)]"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            <span className="hidden md:inline">Reset Layout</span>
+            <span className="hidden md:inline">Reset</span>
           </button>
 
           <button
@@ -243,7 +247,7 @@ export function TelemetryHeader() {
             className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--cyan-hyperiv)]"
           >
             <Award className="h-3 w-3 text-[var(--cyan-hyperiv)]" aria-hidden="true" />
-            <span className="hidden lg:inline">PRD Metrics</span>
+            <span className="hidden lg:inline">Metrics</span>
           </button>
 
           <button
@@ -256,14 +260,19 @@ export function TelemetryHeader() {
             <HelpCircle className="h-3.5 w-3.5" />
           </button>
 
-          {isHalted ? (
+          {operatingMode === 'HALTED' || localHalted ? (
             <button
               type="button"
-              onClick={recoverFromKillSwitch}
+              onClick={async () => {
+                recoverFromKillSwitch();
+                if (authenticated) {
+                  await switchMode('READ_ONLY', { reason: 'Operator cleared HALTED state' });
+                }
+              }}
               className="inline-flex h-6 items-center gap-1.5 rounded border border-[var(--green-profit)] bg-[var(--green-muted)] px-2.5 text-[11px] font-semibold text-[var(--green-profit)] hover:bg-[var(--green-profit)]/25"
             >
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Demo Recovery</span>
+              <span>Recover to READ_ONLY</span>
             </button>
           ) : (
             <button
@@ -278,84 +287,63 @@ export function TelemetryHeader() {
         </div>
       </div>
 
-      {/* Row 2: Persistent Telemetry & Portfolio Strip */}
+      {/* Row 2: Live Provider Telemetry, Real Spot Prices, Mode-Aware Account Status */}
       <div className="mt-1.5 pt-1.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px]">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div className="flex items-center gap-1.5">
             <Activity className="h-3 w-3 text-[var(--cyan-hyperiv)]" aria-hidden="true" />
-            <span className="text-[var(--text-muted)]">T2T:</span>
+            <span className="text-[var(--text-muted)]">Msg Receive Lat:</span>
             <span className="font-mono-num text-[var(--text-primary)]">
-              {formatLatencyUs(telemetry.feedLatencyUs)}
+              {deribitLat !== null ? `${deribitLat} ms` : 'N/A'}
+              {deribitAge !== null ? ` (age ${deribitAge} ms)` : ''}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <Cpu className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
-            <span className="text-[var(--text-muted)]">DMA/FPGA NIC:</span>
+            <span className="text-[var(--text-muted)]">Feeds:</span>
             <StatusBadge
-              label={`${telemetry.fpgaNicStatus}`}
-              tone={telemetry.fpgaNicStatus === 'NORMAL' ? 'normal' : 'warning'}
+              label={`Deribit ${providerHealth.deribit.state.toUpperCase()}`}
+              tone={feedTone(providerHealth.deribit.state)}
               compact
             />
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="text-[var(--text-muted)]">Feeds:</span>
-            <StatusBadge label={`Deribit ${telemetry.deribitFeed.toUpperCase()}`} tone={feedTone(telemetry.deribitFeed)} compact />
-            <StatusBadge label={`CBOE ${telemetry.cboeFeed.toUpperCase()}`} tone={feedTone(telemetry.cboeFeed)} compact />
-            <StatusBadge label={`Perp ${telemetry.perpFeed.toUpperCase()}`} tone={feedTone(telemetry.perpFeed)} compact />
+            <StatusBadge
+              label={`Binance ${providerHealth.binance.state.toUpperCase()}`}
+              tone={feedTone(providerHealth.binance.state)}
+              compact
+            />
+            <StatusBadge
+              label={`CoinGecko ${providerHealth.coingecko.state.toUpperCase()}`}
+              tone={feedTone(providerHealth.coingecko.state)}
+              compact
+            />
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <div>
-            <span className="text-[var(--text-muted)] mr-1">Net Value:</span>
-            <span className="font-mono-num font-medium text-[var(--text-primary)]">
-              {formatUsd(risk.portfolioNetValue, true)}
+            <span className="text-[var(--text-muted)] mr-1">BTC Spot:</span>
+            <span className="font-mono-num font-semibold text-[var(--cyan-hyperiv)]">
+              {btcSpot ? formatUsd(btcSpot) : 'CONNECTING...'}
             </span>
           </div>
           <div>
-            <span className="text-[var(--text-muted)] mr-1">Daily PnL:</span>
-            <span
-              className={`font-mono-num font-medium ${
-                risk.dailyPnl >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'
-              }`}
-            >
-              {formatSignedUsd(risk.dailyPnl)}
+            <span className="text-[var(--text-muted)] mr-1">ETH Spot:</span>
+            <span className="font-mono-num font-semibold text-[var(--cyan-hyperiv)]">
+              {ethSpot ? formatUsd(ethSpot) : 'CONNECTING...'}
             </span>
           </div>
           <div>
-            <span className="text-[var(--text-muted)] mr-1">Unrlz Gamma:</span>
-            <span
-              className={`font-mono-num font-medium ${
-                risk.unrealizedGammaPnl >= 0
-                  ? 'text-[var(--green-profit)]'
-                  : 'text-[var(--red-risk)]'
-              }`}
-            >
-              {formatSignedUsd(risk.unrealizedGammaPnl)}
-            </span>
-          </div>
-          <div>
-            <span className="text-[var(--text-muted)] mr-1">Maint Margin:</span>
-            <span className="font-mono-num text-[var(--text-primary)]">
-              {formatUsd(risk.maintenanceMargin, true)}
-            </span>
-            <span
-              className={`ml-1 font-mono-num ${
-                risk.cashMarginRatio >= 0.5
-                  ? 'text-[var(--red-risk)]'
-                  : risk.cashMarginRatio >= 0.43
-                    ? 'text-[var(--amber-warning)]'
-                    : 'text-[var(--cyan-hyperiv)]'
-              }`}
-            >
-              ({formatPct(risk.cashMarginRatio, 1)} / 50%)
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[var(--text-muted)]">Breaker:</span>
-            <StatusBadge label={cbLabel} tone={cbTone} compact />
+            <span className="text-[var(--text-muted)] mr-1">Account:</span>
+            {operatingMode === 'READ_ONLY' || !account ? (
+              <span className="font-mono-num text-[var(--amber-warning)]">
+                PORTFOLIO ACCOUNT DATA NOT CONNECTED
+              </span>
+            ) : (
+              <span className="font-mono-num text-[var(--green-profit)]">
+                [{account.accountType}] {formatUsd(account.cashBalanceUsd)} ·{' '}
+                {account.reconciliationStatus}
+              </span>
+            )}
           </div>
         </div>
       </div>

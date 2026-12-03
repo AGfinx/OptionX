@@ -1,38 +1,48 @@
 'use client';
 
 import React from 'react';
-import { Activity, CheckCircle2, Cpu, RotateCcw, Server } from 'lucide-react';
-import {
-  formatLatencyMs,
-  formatLatencyUs,
-  formatTimestampTime,
-} from '@/lib/formatters';
-import { ROADMAP_PHASES } from '@/lib/mock/seedData';
+import { Download, RotateCcw, Server } from 'lucide-react';
+import { formatTimestampTime } from '@/lib/formatters';
+import { UNAVAILABLE_PUBLIC_LABEL } from '@/lib/schemas/cockpit';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
 import { DataStateGate } from '@/components/primitives/DataStateGate';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
 import { WorkspacePanel } from '@/components/primitives/WorkspacePanel';
 
 export function DiagnosticsView() {
-  const telemetry = useCockpitStore((s) => s.telemetry);
+  const providerHealth = useCockpitStore((s) => s.providerHealth);
   const pipelineStages = useCockpitStore((s) => s.pipelineStages);
-  const auditEvents = useCockpitStore((s) => s.auditEvents);
-  const roadmapPhase = useCockpitStore((s) => s.roadmapPhase);
-  const setRoadmapPhase = useCockpitStore((s) => s.setRoadmapPhase);
+  const localAuditEvents = useCockpitStore((s) => s.auditEvents);
+  const surfaceBuildMs = useCockpitStore((s) => s.surfaceBuildMs);
   const layout = useCockpitStore((s) => s.layout);
   const restoreAllPanels = useCockpitStore((s) => s.restoreAllPanels);
+
+  const serverAuditEvents = usePlatformStore((s) => s.serverAuditEvents);
+  const auditChainValid = usePlatformStore((s) => s.auditChainValid);
+  const featureFlags = usePlatformStore((s) => s.featureFlags);
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
+  const authenticated = usePlatformStore((s) => s.authenticated);
 
   const panelOrder = layout.panelOrder.diagnostics;
   const anyCollapsed = panelOrder.some((id) => layout.collapsedPanels[id]);
 
-  const statusTone = (status: string) =>
-    status === 'NORMAL'
+  const toneForState = (state: string) =>
+    state === 'connected' || state === 'LIVE'
       ? 'normal'
-      : status === 'DEGRADED'
+      : state === 'degraded' || state === 'reconnecting' || state === 'stale' || state === 'DEGRADED'
         ? 'warning'
-        : status === 'HALTED'
+        : state === 'HALTED'
           ? 'halted'
-          : 'breach';
+          : state === 'UNAVAILABLE'
+            ? 'muted'
+            : 'breach';
+
+  const providersList = [
+    providerHealth.deribit,
+    providerHealth.binance,
+    providerHealth.coingecko,
+  ];
 
   const renderPanel = (id: string) => {
     switch (id) {
@@ -42,103 +52,71 @@ export function DiagnosticsView() {
             key={id}
             id={id}
             moduleId="diagnostics"
-            title="Simulated Infrastructure & Low-Latency Telemetry"
-            subtitle="Visualizes production hardware/network targets (Simulated Frontend Only)"
+            title="Live Public Provider Health & Freshness Telemetry"
+            subtitle="Measured browser receive latency, message age, reconnects, and Zod rejections"
             critical
             defaultWide
             statusStrip={
               <span className="font-mono-num">
-                HyperIV {formatLatencyMs(telemetry.hyperIvLatencyMs)} (&lt;2ms) · OPHR {formatLatencyMs(telemetry.ophrLatencyMs)} (&lt;12ms) · {telemetry.packetRate.toLocaleString()} pkt/s
+                Deribit: {providerHealth.deribit.state.toUpperCase()} · Binance:{' '}
+                {providerHealth.binance.state.toUpperCase()} · CoinGecko:{' '}
+                {providerHealth.coingecko.state.toUpperCase()}
               </span>
             }
           >
             <div className="space-y-3 text-xs">
-              <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--amber-muted)] px-3 py-1.5 text-[11px] text-[var(--text-primary)]">
-                <strong>Simulated Telemetry Disclaimer:</strong> This cockpit visualizes production infrastructure metrics (DPDK/RDMA, DMA, FPGA/NIC, C++/Rust execution engine) using deterministic mock streams. It does not execute exchange co-location, kernel-bypass networking, or live C++/Rust orders.
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono-num">
+                {providersList.map((p) => (
+                  <div
+                    key={p.source}
+                    className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold uppercase text-[var(--cyan-hyperiv)]">
+                        {p.source}
+                      </span>
+                      <StatusBadge
+                        label={p.state.toUpperCase()}
+                        tone={toneForState(p.state)}
+                        compact
+                      />
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)] truncate">
+                      {p.endpoint}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 text-[11px] pt-1 border-t border-[var(--border-subtle)]">
+                      <span>Msgs: {p.messageCount}</span>
+                      <span>Reconnects: {p.reconnectCount}</span>
+                      <span>Age: {p.ageMs !== null ? `${p.ageMs} ms` : '--'}</span>
+                      <span>
+                        Recv Lat:{' '}
+                        {p.receiveLatencyMs !== null ? `${p.receiveLatencyMs} ms` : '--'}
+                      </span>
+                      <span>Stale SLA: {p.staleAfterMs / 1000}s</span>
+                      <span
+                        className={
+                          p.validationErrorCount > 0 ? 'text-[var(--red-risk)]' : ''
+                        }
+                      >
+                        Zod Rejects: {p.validationErrorCount}
+                      </span>
+                    </div>
+                    {p.lastError && (
+                      <div className="text-[10px] text-[var(--red-risk)] break-words">
+                        Last Error: {p.lastError}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono-num">
-                <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                    Ingestion Latency
-                  </div>
-                  <div className="text-sm font-semibold text-[var(--cyan-hyperiv)] mt-0.5">
-                    {formatLatencyUs(telemetry.feedLatencyUs)}
-                  </div>
-                </div>
-                <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                    UDP Multicast
-                  </div>
-                  <div className="text-sm font-semibold mt-0.5">
-                    {formatLatencyUs(telemetry.udpMulticastUs)}
-                  </div>
-                </div>
-                <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                    HyperIV Target &lt;2 ms
-                  </div>
-                  <div className="text-sm font-semibold text-[var(--green-profit)] mt-0.5">
-                    {formatLatencyMs(telemetry.hyperIvLatencyMs)}
-                  </div>
-                </div>
-                <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                    OPHR Target 12 ms
-                  </div>
-                  <div className="text-sm font-semibold text-[var(--green-profit)] mt-0.5">
-                    {formatLatencyMs(telemetry.ophrLatencyMs)}
-                  </div>
-                </div>
-                <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                    Packet Throughput
-                  </div>
-                  <div className="text-sm font-semibold mt-0.5">
-                    {(telemetry.packetRate / 1000).toFixed(1)}k /s
-                  </div>
-                </div>
-                <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                    GPU Utilization
-                  </div>
-                  <div className="text-sm font-semibold mt-0.5">{telemetry.gpuUtilization}%</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 font-mono-num text-[11px]">
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">DPDK/RDMA</div>
-                  <StatusBadge label={telemetry.dpdkRdmaStatus} tone={statusTone(telemetry.dpdkRdmaStatus)} compact />
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">DMA Routing</div>
-                  <StatusBadge label={telemetry.dmaRoutingStatus} tone={statusTone(telemetry.dmaRoutingStatus)} compact />
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">FPGA/NIC</div>
-                  <StatusBadge label={telemetry.fpgaNicStatus} tone={statusTone(telemetry.fpgaNicStatus)} compact />
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">C++/Rust Core</div>
-                  <StatusBadge label={telemetry.cppRustEngineStatus} tone={statusTone(telemetry.cppRustEngineStatus)} compact />
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">Reconnects</div>
-                  <div className="font-semibold">{telemetry.reconnectCount}</div>
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">Dropped Msgs</div>
-                  <div className="font-semibold">{telemetry.droppedMessages}</div>
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">Stale Duration</div>
-                  <div className="font-semibold">{telemetry.staleDurationMs} ms</div>
-                </div>
-                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
-                  <div className="text-[10px] text-[var(--text-muted)]">Jitter</div>
-                  <div className="font-semibold">{telemetry.jitterUs} us</div>
-                </div>
+              <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 text-[11px] font-mono-num flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[var(--text-muted)]">
+                  Hardware Telemetry (FPGA/NIC, DPDK/RDMA, DMA, C++/Rust):
+                </span>
+                <span className="text-[var(--amber-warning)]">
+                  {UNAVAILABLE_PUBLIC_LABEL}
+                </span>
               </div>
             </div>
           </WorkspacePanel>
@@ -150,15 +128,10 @@ export function DiagnosticsView() {
             key={id}
             id={id}
             moduleId="diagnostics"
-            title="Six-Stage Signal & Simulated Execution Pipeline"
-            subtitle="Sub-second 9-Ref Ingestion -> HyperIV -> OP-Agent -> HR-Agent -> C++/Rust Sim -> Margin"
+            title="Data Pipeline & Read-Only Boundary"
+            subtitle={`Surface interpolation build time: ${surfaceBuildMs !== null ? `${surfaceBuildMs} ms` : '--'}`}
             critical
             defaultWide
-            statusStrip={
-              <span className="font-mono-num">
-                {pipelineStages.filter((s) => s.status === 'NORMAL').length}/6 Stages NORMAL
-              </span>
-            }
           >
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
               {pipelineStages.map((stage) => (
@@ -170,20 +143,22 @@ export function DiagnosticsView() {
                     <span className="font-mono-num font-semibold text-[var(--cyan-hyperiv)]">
                       Stage {stage.stage}: {stage.name}
                     </span>
-                    <StatusBadge label={stage.status} tone={statusTone(stage.status)} compact />
+                    <StatusBadge
+                      label={stage.status}
+                      tone={toneForState(stage.status)}
+                      compact
+                    />
                   </div>
                   <p className="text-[11px] text-[var(--text-muted)]">{stage.detail}</p>
                   <div className="flex items-center justify-between text-[10px] font-mono-num text-[var(--text-muted)] pt-1 border-t border-[var(--border-subtle)]">
                     <span>
-                      Lat: <strong className="text-[var(--text-primary)]">{stage.latencyMs.toFixed(2)} ms</strong> (target {stage.targetMs} ms)
+                      Measured:{' '}
+                      {stage.latencyMs !== null ? `${stage.latencyMs.toFixed(2)} ms` : '--'}
                     </span>
-                    <span>{formatTimestampTime(stage.timestamp)}</span>
+                    <span>
+                      {stage.timestamp ? formatTimestampTime(stage.timestamp) : '--'}
+                    </span>
                   </div>
-                  {stage.failureReason && (
-                    <div className="text-[11px] text-[var(--red-risk)] font-mono-num">
-                      Fault: {stage.failureReason}
-                    </div>
-                  )}
                 </div>
               ))}
             </div>
@@ -196,49 +171,51 @@ export function DiagnosticsView() {
             key={id}
             id={id}
             moduleId="diagnostics"
-            title="Product Roadmap State Controls"
-            subtitle="Switch simulated deployment maturity phases (Phase I - Phase IV)"
+            title="Server Feature Flags, Security & Compliance Boundary"
+            subtitle={`Mode: ${operatingMode}`}
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {ROADMAP_PHASES.map((phase) => {
-                const active = roadmapPhase === phase.id;
-                return (
-                  <button
-                    key={phase.id}
-                    type="button"
-                    onClick={() => setRoadmapPhase(phase.id)}
-                    aria-pressed={active}
-                    className={`text-left rounded border p-2.5 space-y-1 transition-colors ${
-                      active
-                        ? 'border-[var(--cyan-hyperiv)] bg-[var(--cyan-muted)]'
-                        : 'border-[var(--border)] bg-[var(--bg-base)] hover:border-[var(--text-muted)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono-num font-bold text-[var(--cyan-hyperiv)]">
-                        {phase.code}: {phase.title}
-                      </span>
-                      {active && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cyan-hyperiv)]" aria-hidden="true" />
-                      )}
-                    </div>
-                    <div className="text-[11px] font-medium text-[var(--text-primary)]">
-                      {phase.subtitle}
-                    </div>
-                    <p className="text-[11px] text-[var(--text-muted)]">{phase.details}</p>
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {phase.constraints.map((c) => (
-                        <span
-                          key={c}
-                          className="rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-mono-num text-[var(--text-muted)]"
-                        >
-                          {c}
-                        </span>
-                      ))}
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="space-y-2 text-xs font-mono-num">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
+                  <div className="text-[10px] text-[var(--text-muted)]">PAPER TRADING FLAG</div>
+                  <StatusBadge
+                    label={featureFlags.paperTradingEnabled ? 'ENABLED' : 'DISABLED'}
+                    tone={featureFlags.paperTradingEnabled ? 'normal' : 'muted'}
+                    compact
+                  />
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
+                  <div className="text-[10px] text-[var(--text-muted)]">CONTROLLED LIVE FLAG</div>
+                  <StatusBadge
+                    label={featureFlags.controlledLiveTradingEnabled ? 'ENABLED' : 'DISABLED'}
+                    tone={featureFlags.controlledLiveTradingEnabled ? 'breach' : 'normal'}
+                    compact
+                  />
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2">
+                  <div className="text-[10px] text-[var(--text-muted)]">AUDIT HASH CHAIN</div>
+                  <StatusBadge
+                    label={
+                      auditChainValid === null
+                        ? 'SIGN IN (RISK/ADMIN)'
+                        : auditChainValid
+                          ? 'VERIFIED SHA-256'
+                          : 'CORRUPTED'
+                    }
+                    tone={
+                      auditChainValid === null
+                        ? 'muted'
+                        : auditChainValid
+                          ? 'normal'
+                          : 'breach'
+                    }
+                    compact
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] font-sans text-[var(--text-muted)]">
+                Exchange credentials are managed strictly on the server via KMS/secret-store abstractions; browser code never accesses API keys or places direct exchange orders.
+              </p>
             </div>
           </WorkspacePanel>
         );
@@ -249,39 +226,69 @@ export function DiagnosticsView() {
             key={id}
             id={id}
             moduleId="diagnostics"
-            title="Simulated Audit Event Log"
-            subtitle="Kill-switch drills, checklist confirmations, alert acks, and policy updates"
+            title="Immutable Server Audit Trail & Session Events"
+            subtitle="Append-only SHA-256 hash-chained records"
+            headerRight={
+              authenticated && (
+                <a
+                  href="/api/audit?export=json"
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-0.5 text-[10px] text-[var(--cyan-hyperiv)] hover:border-[var(--cyan-hyperiv)]"
+                >
+                  <Download className="h-3 w-3" aria-hidden="true" />
+                  <span>Export Evidence JSON</span>
+                </a>
+              )
+            }
           >
             <div className="max-h-72 overflow-y-auto space-y-1.5 text-xs">
-              {auditEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 space-y-0.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <StatusBadge
-                        label={ev.category}
-                        tone={
-                          ev.category === 'KILL_SWITCH'
-                            ? 'breach'
-                            : ev.category === 'SIM_HEDGE'
-                              ? 'cyan'
-                              : 'muted'
-                        }
-                        compact
-                      />
-                      <span className="text-[var(--cyan-hyperiv)]">{ev.symbol}</span>
-                      <span className="text-[var(--text-muted)]">{ev.actor}</span>
-                    </div>
-                    <span className="text-[var(--text-muted)]">
-                      {formatTimestampTime(ev.timestamp)}
-                    </span>
-                  </div>
-                  <div className="font-medium text-[var(--text-primary)]">{ev.summary}</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">{ev.details}</div>
+              {serverAuditEvents.length === 0 && localAuditEvents.length === 0 ? (
+                <div className="text-[var(--text-muted)] text-xs p-2">
+                  No session or server audit events recorded yet. Sign in as RISK_MANAGER or ADMIN to view server audit logs.
                 </div>
-              ))}
+              ) : (
+                <>
+                  {serverAuditEvents.map((ev) => (
+                    <div
+                      key={ev.eventId}
+                      className="rounded border border-[var(--cyan-hyperiv)]/30 bg-[var(--bg-base)] p-2 space-y-0.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge
+                            label={ev.action}
+                            tone={ev.result === 'SUCCESS' ? 'normal' : 'breach'}
+                            compact
+                          />
+                          <span className="text-[var(--cyan-hyperiv)]">{ev.target}</span>
+                          <span className="text-[var(--text-muted)]">
+                            {ev.actorId} ({ev.actorRole})
+                          </span>
+                        </div>
+                        <span className="text-[var(--text-muted)]">
+                          {formatTimestampTime(ev.createdAt)}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono-num text-[var(--text-muted)] truncate">
+                        hash: {ev.eventHash} · corr: {ev.correlationId}
+                      </div>
+                    </div>
+                  ))}
+                  {localAuditEvents.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 space-y-0.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px]">
+                        <StatusBadge label={ev.category} tone="muted" compact />
+                        <span className="text-[var(--text-muted)]">
+                          {formatTimestampTime(ev.timestamp)}
+                        </span>
+                      </div>
+                      <div className="font-medium text-[var(--text-primary)]">{ev.summary}</div>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           </WorkspacePanel>
         );
@@ -299,33 +306,23 @@ export function DiagnosticsView() {
             <Server className="h-4 w-4 text-[var(--cyan-hyperiv)]" aria-hidden="true" />
             <div>
               <h1 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                Infrastructure, Pipeline &amp; Audit Telemetry
+                Provider Diagnostics, Audit &amp; Operations
               </h1>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Simulated 6-stage signal/execution pipeline, roadmap states, and full audit history
+                Live public feed health, server feature flags, and immutable SHA-256 audit log
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-mono-num">
-              <Cpu className="h-3 w-3 text-[var(--cyan-hyperiv)]" aria-hidden="true" />
-              <span>HyperIV 2ms / OPHR 12ms</span>
-            </span>
-            <span className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-mono-num">
-              <Activity className="h-3 w-3 text-[var(--green-profit)]" aria-hidden="true" />
-              <span>{auditEvents.length} Audit Events</span>
-            </span>
-            {anyCollapsed && (
-              <button
-                type="button"
-                onClick={() => restoreAllPanels('diagnostics')}
-                className="inline-flex items-center gap-1 rounded border border-[var(--cyan-hyperiv)]/50 bg-[var(--cyan-muted)] px-2.5 py-1 text-[11px] text-[var(--cyan-hyperiv)]"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                <span>Restore Collapsed Panels</span>
-              </button>
-            )}
-          </div>
+          {anyCollapsed && (
+            <button
+              type="button"
+              onClick={() => restoreAllPanels('diagnostics')}
+              className="inline-flex items-center gap-1 rounded border border-[var(--cyan-hyperiv)]/50 bg-[var(--cyan-muted)] px-2.5 py-1 text-[11px] text-[var(--cyan-hyperiv)]"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>Restore Collapsed Panels</span>
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">

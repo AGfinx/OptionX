@@ -2,60 +2,55 @@
 
 import { create } from 'zustand';
 import {
-  buildSurfaceGrid,
-  computeStressMatrix,
-  deriveCalibrationStatus,
-  reconcilePnlAttribution,
+  buildMarketSurfaceGrid,
+  computeRealizedVolatilityFromCloses,
 } from '@/lib/calculations';
-import {
-  BASE_TIMESTAMP,
-  INITIAL_ALERTS,
-  INITIAL_AUDIT_EVENTS,
-  INITIAL_HR_AGENT,
-  INITIAL_NINE_REFERENCES,
-  INITIAL_OP_AGENT,
-  INITIAL_OPPORTUNITIES,
-  INITIAL_PIPELINE_STAGES,
-  INITIAL_PNL_ATTRIBUTION,
-  INITIAL_RESEARCH_METRICS,
-  INITIAL_RISK,
-  INITIAL_STRADDLES,
-  INITIAL_TELEMETRY,
-} from '@/lib/mock/seedData';
 import type {
   AlertItem,
-  ArbitrageOpportunity,
   AuditEvent,
-  CalibrationStatus,
+  ConnectionState,
+  DataSourceName,
   DataViewState,
-  HrAgentState,
+  HypotheticalContract,
   LayoutPresetId,
+  LiveOptionQuote,
+  LiveUnderlyingQuote,
   ModuleId,
-  OpAgentState,
+  OrderBookSnapshot,
   PipelineStage,
-  PnlAttribution,
-  ReferenceContract,
-  ReferenceStatus,
+  ProviderHealthSnapshot,
+  PublicTradeRecord,
+  RealizedVolEstimate,
   ResearchMetric,
-  RiskSnapshot,
   RoadmapPhaseId,
-  StraddlePosition,
   SurfaceConfig,
   SurfaceGridData,
   TableDensity,
-  TelemetrySnapshot,
+  UnderlyingBar,
   WorkspaceLayoutState,
 } from '@/lib/schemas/cockpit';
 
 const LAYOUT_STORAGE_KEY = 'hyperiv.cockpit.display.v1';
 
 export const DEFAULT_PANEL_ORDERS: Record<ModuleId, string[]> = {
-  dashboard: ['summary-cards', 'greeks-strip', 'straddles-table', 'instrument-workbench', 'agent-signals', 'dashboard-alerts'],
+  dashboard: [
+    'summary-cards',
+    'greeks-strip',
+    'straddles-table',
+    'instrument-workbench',
+    'agent-signals',
+    'dashboard-alerts',
+  ],
   hyperiv: ['surface-3d', 'reference-set', 'surface-verification'],
   ophr: ['op-agent', 'hr-agent', 'pnl-attribution'],
   pricing: ['pricing-matrix', 'opportunity-screener'],
   risk: ['margin-formulas', 'stress-matrix', 'circuit-breaker-card'],
-  diagnostics: ['infra-telemetry', 'six-stage-pipeline', 'roadmap-phases', 'audit-log'],
+  diagnostics: [
+    'infra-telemetry',
+    'six-stage-pipeline',
+    'roadmap-phases',
+    'audit-log',
+  ],
 };
 
 export const PRESET_LAYOUTS: Record<
@@ -71,7 +66,8 @@ export const PRESET_LAYOUTS: Record<
 > = {
   executive_risk: {
     label: 'Executive Risk',
-    description: 'Prioritizes margin thresholds, drawdown alerts, PnL attribution, and portfolio straddles',
+    description:
+      'Prioritizes risk/account connection status, alerts, active Deribit options, and hypothetical stress',
     collapsedPanels: {},
     widePanels: {
       'straddles-table': true,
@@ -81,12 +77,20 @@ export const PRESET_LAYOUTS: Record<
     tableDensity: 'standard',
     panelOrder: {
       ...DEFAULT_PANEL_ORDERS,
-      dashboard: ['summary-cards', 'greeks-strip', 'dashboard-alerts', 'straddles-table', 'instrument-workbench', 'agent-signals'],
+      dashboard: [
+        'summary-cards',
+        'greeks-strip',
+        'dashboard-alerts',
+        'straddles-table',
+        'instrument-workbench',
+        'agent-signals',
+      ],
     },
   },
   volatility_research: {
     label: 'Volatility Research',
-    description: 'Highlights 3D HyperIV surface, 9-reference embedding, verification diagnostics, and pricing models',
+    description:
+      'Highlights 3D observed/interpolated IV surface, market coverage checks, and live BSM pricing',
     collapsedPanels: {},
     widePanels: {
       'surface-3d': true,
@@ -96,12 +100,20 @@ export const PRESET_LAYOUTS: Record<
     tableDensity: 'compact',
     panelOrder: {
       ...DEFAULT_PANEL_ORDERS,
-      dashboard: ['summary-cards', 'instrument-workbench', 'straddles-table', 'greeks-strip', 'agent-signals', 'dashboard-alerts'],
+      dashboard: [
+        'summary-cards',
+        'instrument-workbench',
+        'straddles-table',
+        'greeks-strip',
+        'agent-signals',
+        'dashboard-alerts',
+      ],
     },
   },
   execution_monitor: {
     label: 'Execution Monitor',
-    description: 'Focuses on dense straddle rows, HR/OP agent routing, 6-stage pipeline, and telemetry health',
+    description:
+      'Focuses on dense live Deribit option rows, order book depth, public trades, and feed telemetry',
     collapsedPanels: {},
     widePanels: {
       'straddles-table': true,
@@ -111,12 +123,21 @@ export const PRESET_LAYOUTS: Record<
     tableDensity: 'compact',
     panelOrder: {
       ...DEFAULT_PANEL_ORDERS,
-      dashboard: ['greeks-strip', 'straddles-table', 'agent-signals', 'instrument-workbench', 'summary-cards', 'dashboard-alerts'],
+      dashboard: [
+        'greeks-strip',
+        'straddles-table',
+        'agent-signals',
+        'instrument-workbench',
+        'summary-cards',
+        'dashboard-alerts',
+      ],
     },
   },
 };
 
-export function createDefaultLayout(preset: LayoutPresetId = 'executive_risk'): WorkspaceLayoutState {
+export function createDefaultLayout(
+  preset: LayoutPresetId = 'executive_risk'
+): WorkspaceLayoutState {
   const config = PRESET_LAYOUTS[preset];
   return {
     preset,
@@ -124,7 +145,7 @@ export function createDefaultLayout(preset: LayoutPresetId = 'executive_risk'): 
     collapsedPanels: { ...config.collapsedPanels },
     widePanels: { ...config.widePanels },
     tableDensity: config.tableDensity,
-    chartRange: '1D',
+    chartRange: '1h',
     chartPreset: 'Default',
     showRvSeries: true,
     showSpreadOverlay: true,
@@ -133,61 +154,190 @@ export function createDefaultLayout(preset: LayoutPresetId = 'executive_risk'): 
   };
 }
 
-export type SimulatedActionType =
-  | 'INSPECT_SPREAD'
-  | 'SIMULATE_HEDGE'
-  | 'OPEN_STRESS_TEST'
-  | 'PREPARE_RESEARCH_TICKET'
-  | 'PAUSE_SIMULATED_STRATEGY';
+const DEFAULT_SURFACE_CONFIG: SurfaceConfig = {
+  kMin: -0.45,
+  kMax: 0.45,
+  tMin: 0.01,
+  tMax: 0.85,
+  wireframe: true,
+  showReferences: true,
+  opacity: 0.86,
+  interpolation: 'BILINEAR',
+  underlyingFilter: 'BTC',
+};
+
+function createInitialProviderHealth(): Record<DataSourceName, ProviderHealthSnapshot> {
+  return {
+    deribit: {
+      source: 'deribit',
+      endpoint: 'wss://www.deribit.com/ws/api/v2',
+      state: 'disconnected',
+      lastReceivedAt: null,
+      lastEmittedAt: null,
+      ageMs: null,
+      staleAfterMs: 10_000,
+      receiveLatencyMs: null,
+      reconnectCount: 0,
+      messageCount: 0,
+      validationErrorCount: 0,
+      lastError: null,
+    },
+    binance: {
+      source: 'binance',
+      endpoint: 'wss://stream.binance.com:9443/stream',
+      state: 'disconnected',
+      lastReceivedAt: null,
+      lastEmittedAt: null,
+      ageMs: null,
+      staleAfterMs: 8_000,
+      receiveLatencyMs: null,
+      reconnectCount: 0,
+      messageCount: 0,
+      validationErrorCount: 0,
+      lastError: null,
+    },
+    coingecko: {
+      source: 'coingecko',
+      endpoint: 'https://api.coingecko.com/api/v3/simple/price',
+      state: 'disconnected',
+      lastReceivedAt: null,
+      lastEmittedAt: null,
+      ageMs: null,
+      staleAfterMs: 180_000,
+      receiveLatencyMs: null,
+      reconnectCount: 0,
+      messageCount: 0,
+      validationErrorCount: 0,
+      lastError: null,
+    },
+  };
+}
+
+function createInitialPipelineStages(): PipelineStage[] {
+  return [
+    {
+      stage: 1,
+      name: 'Public Feed Ingestion (Deribit & Binance)',
+      detail: 'Unauthenticated Deribit WS/REST options & Binance WS spot streams',
+      status: 'DEGRADED',
+      timestamp: null,
+      latencyMs: null,
+      failureReason: 'Connecting to public endpoints...',
+    },
+    {
+      stage: 2,
+      name: 'Schema Validation & Market Surface',
+      detail: 'Zod payload verification & Observed/Interpolated IV grid construction',
+      status: 'DEGRADED',
+      timestamp: null,
+      latencyMs: null,
+      failureReason: null,
+    },
+    {
+      stage: 3,
+      name: 'OP-Agent Volatility Timing',
+      detail: 'UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE',
+      status: 'UNAVAILABLE',
+      timestamp: null,
+      latencyMs: null,
+      failureReason: 'No model service connected',
+    },
+    {
+      stage: 4,
+      name: 'HR-Agent Dynamic Hedging',
+      detail: 'UNAVAILABLE — PUBLIC DATA SOURCE DOES NOT PROVIDE THIS VALUE',
+      status: 'UNAVAILABLE',
+      timestamp: null,
+      latencyMs: null,
+      failureReason: 'No hedging engine connected',
+    },
+    {
+      stage: 5,
+      name: 'Order Execution Routing',
+      detail: 'UNAVAILABLE — READ-ONLY PUBLIC MARKET DATA (NO LIVE ORDER EXECUTION)',
+      status: 'UNAVAILABLE',
+      timestamp: null,
+      latencyMs: null,
+      failureReason: 'Execution disabled by read-only policy',
+    },
+    {
+      stage: 6,
+      name: 'Private Portfolio Margin',
+      detail: 'PORTFOLIO ACCOUNT DATA NOT CONNECTED',
+      status: 'UNAVAILABLE',
+      timestamp: null,
+      latencyMs: null,
+      failureReason: 'No private account credentials',
+    },
+  ];
+}
+
+function persistLayout(layout: WorkspaceLayoutState): WorkspaceLayoutState {
+  const updated: WorkspaceLayoutState = {
+    ...layout,
+    savedLocallyAt: new Date().toISOString(),
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // Ignore storage quota or restricted-mode errors
+    }
+  }
+  return updated;
+}
 
 export type CockpitStore = {
-  // Core selection & simulation controls
+  // Core selection & read-only state
   selectedSymbol: string;
   symbolSearchQuery: string;
   roadmapPhase: RoadmapPhaseId;
   dataViewState: DataViewState;
   sidebarCollapsed: boolean;
   isHalted: boolean;
-  lastSequence: number;
-  streamTickStep: number;
+  riskFreeRateAssumption: number;
 
-  // Domain entities
-  straddles: StraddlePosition[];
-  references: ReferenceContract[];
+  // Live public data
+  options: LiveOptionQuote[];
+  underlyings: {
+    BTC: LiveUnderlyingQuote | null;
+    ETH: LiveUnderlyingQuote | null;
+    BTC_CG: LiveUnderlyingQuote | null;
+    ETH_CG: LiveUnderlyingQuote | null;
+  };
+  bars: {
+    BTC: UnderlyingBar[];
+    ETH: UnderlyingBar[];
+  };
+  rvEstimates: {
+    BTC: RealizedVolEstimate;
+    ETH: RealizedVolEstimate;
+  };
+  orderBook: OrderBookSnapshot | null;
+  publicTrades: PublicTradeRecord[];
+  providerHealth: Record<DataSourceName, ProviderHealthSnapshot>;
+
+  // Market surface (real observed / interpolated / extrapolated / missing)
   surfaceConfig: SurfaceConfig;
-  surfaceStatus: CalibrationStatus;
-  surfaceFreshnessMs: number;
-  surfaceCpuMs: number;
-  surfaceModelVersion: string;
-  surfaceCalibrationTimestamp: string;
-  injectButterflyViolation: boolean;
+  surfaceBuildMs: number | null;
+  surfaceUpdatedAt: string | null;
   surfaceGrid: SurfaceGridData;
-  telemetry: TelemetrySnapshot;
-  risk: RiskSnapshot;
-  opAgent: OpAgentState;
-  hrAgent: HrAgentState;
-  pnlAttribution: PnlAttribution;
-  opportunities: ArbitrageOpportunity[];
+
+  // Hypothetical stress contracts (user-entered only; never fake account balances)
+  hypotheticalContracts: HypotheticalContract[];
+
+  // Diagnostics & Alerts
   pipelineStages: PipelineStage[];
   alerts: AlertItem[];
   auditEvents: AuditEvent[];
-  researchMetrics: ResearchMetric[];
 
-  // UI overlays & modals
+  // UI Overlays & Modals
   killSwitchDialogOpen: boolean;
   alertDrawerOpen: boolean;
   shortcutHelpOpen: boolean;
   researchMetricsOpen: boolean;
-  actionModal: {
-    open: boolean;
-    actionType: SimulatedActionType;
-    symbol: string;
-    note?: string;
-  };
   surfaceResetNonce: number;
   searchFocusNonce: number;
-
-  // Persistent display layout
   layout: WorkspaceLayoutState;
 
   // Actions
@@ -196,51 +346,59 @@ export type CockpitStore = {
   setSidebarCollapsed: (collapsed: boolean) => void;
   setDataViewState: (state: DataViewState) => void;
   setRoadmapPhase: (phase: RoadmapPhaseId) => void;
-  applyTelemetryEnvelope: (payload: Partial<TelemetrySnapshot>, sequence: number) => void;
-  applyMarketTick: (payload: {
-    btcSpotDeltaPct: number;
-    ethSpotDeltaPct: number;
-    ivJitter: number;
-    rvJitter: number;
-    seedStep: number;
-  }) => void;
+  setRiskFreeRateAssumption: (rate: number) => void;
+
+  // Real provider ingestion actions
+  ingestInitialOptions: (options: LiveOptionQuote[]) => void;
+  ingestDeribitTickerUpdate: (
+    instrumentName: string,
+    updater: (prev: LiveOptionQuote) => LiveOptionQuote,
+    receiveLatencyMs: number
+  ) => void;
+  ingestUnderlyingQuote: (
+    quote: LiveUnderlyingQuote,
+    receiveLatencyMs?: number
+  ) => void;
+  ingestUnderlyingBars: (
+    underlying: 'BTC' | 'ETH',
+    interval: '15m' | '1h' | '4h',
+    bars: UnderlyingBar[]
+  ) => void;
+  ingestOrderBook: (book: OrderBookSnapshot) => void;
+  ingestPublicTrades: (trades: PublicTradeRecord[], replace?: boolean) => void;
+  updateProviderStatus: (
+    source: DataSourceName,
+    state: ConnectionState,
+    error?: string | null
+  ) => void;
+  recordProviderReconnect: (source: DataSourceName) => void;
+  recordProviderValidationError: (source: DataSourceName, message: string) => void;
+  tickFreshnessAges: () => void;
 
   // Surface controls
   updateSurfaceConfig: (patch: Partial<SurfaceConfig>) => void;
   resetSurfaceView: () => void;
-  setReferenceStatus: (index: number, status: ReferenceStatus) => void;
-  restoreAllReferences: () => void;
-  toggleButterflyViolation: () => void;
 
-  // OPHR controls
-  setHrPolicy: (policy: HrAgentState['activePolicy']) => void;
-  setHrRiskAversion: (lambda: number) => void;
-
-  // Risk controls
-  simulateDrawdownBreach: () => void;
-  clearSimulatedBreach: () => void;
+  // Hypothetical stress controls
+  addHypotheticalContract: (contract: Omit<HypotheticalContract, 'id'>) => void;
+  removeHypotheticalContract: (id: string) => void;
+  updateHypotheticalQuantity: (id: string, quantity: number) => void;
 
   // Alerts & Audit
   acknowledgeAlert: (id: string) => void;
   acknowledgeAllAlerts: () => void;
-  triggerSimulatedDislocationAlert: (symbol?: string) => void;
-  addAuditEvent: (event: Omit<AuditEvent, 'id' | 'timestamp' | 'simulationOnly'>) => void;
+  addAuditEvent: (event: Omit<AuditEvent, 'id' | 'timestamp' | 'readOnly'>) => void;
 
-  // Kill Switch
+  // Local stream freeze (Kill Switch in read-only mode)
   setKillSwitchDialogOpen: (open: boolean) => void;
   triggerKillSwitch: (reason: string) => void;
   recoverFromKillSwitch: () => void;
 
-  // Overlays & Action checklist
+  // Overlays & Layout persistence
   setAlertDrawerOpen: (open: boolean) => void;
   setShortcutHelpOpen: (open: boolean) => void;
   setResearchMetricsOpen: (open: boolean) => void;
-  openSimulatedAction: (actionType: SimulatedActionType, symbol?: string) => void;
-  closeSimulatedAction: () => void;
-  confirmSimulatedAction: (note: string) => void;
   requestSearchFocus: () => void;
-
-  // Layout persistence
   hydrateLayoutFromStorage: () => void;
   applyLayoutPreset: (preset: LayoutPresetId) => void;
   setTableDensity: (density: TableDensity) => void;
@@ -259,391 +417,573 @@ export type CockpitStore = {
   ) => void;
 };
 
-const DEFAULT_SURFACE_CONFIG: SurfaceConfig = {
-  kMin: -0.35,
-  kMax: 0.35,
-  tMin: 0.02,
-  tMax: 0.85,
-  wireframe: true,
-  showReferences: true,
-  opacity: 0.86,
-  interpolation: 'SURFACE_NET',
-};
+function computeCombinedViewState(
+  health: Record<DataSourceName, ProviderHealthSnapshot>,
+  optionCount: number
+): DataViewState {
+  const deribit = health.deribit.state;
+  const binance = health.binance.state;
 
-function persistLayout(layout: WorkspaceLayoutState): WorkspaceLayoutState {
-  const updated: WorkspaceLayoutState = {
-    ...layout,
-    savedLocallyAt: new Date().toISOString(),
-  };
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // Ignore storage quota or restricted-mode errors
-    }
+  if (deribit === 'error' && binance === 'error' && optionCount === 0) {
+    return 'error';
   }
-  return updated;
+  if (deribit === 'disconnected' && binance === 'disconnected' && optionCount === 0) {
+    return 'loading';
+  }
+  if (deribit === 'stale' || binance === 'stale') {
+    return 'stale';
+  }
+  if (deribit === 'disconnected' && binance === 'disconnected') {
+    return 'disconnected';
+  }
+  if (optionCount === 0 && (deribit === 'connected' || binance === 'connected')) {
+    return 'empty';
+  }
+  return 'ready';
+}
+
+export function getResearchMetricsSummary(state: {
+  options: LiveOptionQuote[];
+  surfaceBuildMs: number | null;
+  providerHealth: Record<DataSourceName, ProviderHealthSnapshot>;
+}): ResearchMetric[] {
+  const nowIso = state.providerHealth.deribit.lastReceivedAt;
+  return [
+    {
+      id: 'rm-r2',
+      label: 'Call-surface R^2',
+      currentDisplay: 'UNAVAILABLE (NO MODEL)',
+      targetDisplay: '> 0.89',
+      status: 'UNAVAILABLE',
+      window: 'Public feed only',
+      timestamp: null,
+    },
+    {
+      id: 'rm-mae',
+      label: 'Call-option MAE',
+      currentDisplay: 'UNAVAILABLE (NO MODEL)',
+      targetDisplay: '< 1.6',
+      status: 'UNAVAILABLE',
+      window: 'Public feed only',
+      timestamp: null,
+    },
+    {
+      id: 'rm-long-wr',
+      label: 'Long-position win rate',
+      currentDisplay: 'UNAVAILABLE (NO EXEC)',
+      targetDisplay: '> 45%',
+      status: 'UNAVAILABLE',
+      window: 'Execution disabled',
+      timestamp: null,
+    },
+    {
+      id: 'rm-short-wr',
+      label: 'Short-position win rate',
+      currentDisplay: 'UNAVAILABLE (NO EXEC)',
+      targetDisplay: '> 55%',
+      status: 'UNAVAILABLE',
+      window: 'Execution disabled',
+      timestamp: null,
+    },
+    {
+      id: 'rm-pl',
+      label: 'Execution profit-to-loss ratio',
+      currentDisplay: 'UNAVAILABLE (NO EXEC)',
+      targetDisplay: '> 1.8',
+      status: 'UNAVAILABLE',
+      window: 'Execution disabled',
+      timestamp: null,
+    },
+    {
+      id: 'rm-surface-gen',
+      label: 'Market surface interpolation',
+      currentDisplay:
+        state.surfaceBuildMs !== null
+          ? `${state.surfaceBuildMs.toFixed(2)} ms`
+          : 'PENDING',
+      targetDisplay: '< 2 ms (surface grid)',
+      status:
+        state.surfaceBuildMs === null
+          ? 'UNAVAILABLE'
+          : state.surfaceBuildMs < 2
+            ? 'PASS'
+            : 'WARN',
+      window: `${state.options.length} Deribit quotes`,
+      timestamp: nowIso,
+    },
+    {
+      id: 'rm-ophr-lat',
+      label: 'OPHR action selection',
+      currentDisplay: 'UNAVAILABLE (NO AGENT)',
+      targetDisplay: '12 ms target',
+      status: 'UNAVAILABLE',
+      window: 'No OPHR engine',
+      timestamp: null,
+    },
+    {
+      id: 'rm-cash-margin',
+      label: 'Cash margin usage',
+      currentDisplay: 'ACCOUNT NOT CONNECTED',
+      targetDisplay: '< 50% of cash',
+      status: 'UNAVAILABLE',
+      window: 'No private account',
+      timestamp: null,
+    },
+    {
+      id: 'rm-dd',
+      label: 'Drawdown circuit breaker',
+      currentDisplay: 'ACCOUNT NOT CONNECTED',
+      targetDisplay: '5% breach',
+      status: 'UNAVAILABLE',
+      window: 'No private account',
+      timestamp: null,
+    },
+  ];
 }
 
 export const useCockpitStore = create<CockpitStore>((set, get) => ({
-  selectedSymbol: 'BTC-30DEC26-100K',
+  selectedSymbol: '',
   symbolSearchQuery: '',
   roadmapPhase: 'PHASE_4',
-  dataViewState: 'ready',
+  dataViewState: 'loading',
   sidebarCollapsed: false,
   isHalted: false,
-  lastSequence: 1,
-  streamTickStep: 0,
+  riskFreeRateAssumption: 0,
 
-  straddles: INITIAL_STRADDLES,
-  references: INITIAL_NINE_REFERENCES,
+  options: [],
+  underlyings: {
+    BTC: null,
+    ETH: null,
+    BTC_CG: null,
+    ETH_CG: null,
+  },
+  bars: {
+    BTC: [],
+    ETH: [],
+  },
+  rvEstimates: {
+    BTC: {
+      underlying: 'BTC',
+      rv: null,
+      windowLength: '0 bars',
+      samplingInterval: '1h',
+      sampleCount: 0,
+      annualizationMethod: 'sqrt(8760) (365d x 24h continuous)',
+      calculatedAt: null,
+      source: 'Binance Spot Klines',
+      status: 'UNAVAILABLE',
+    },
+    ETH: {
+      underlying: 'ETH',
+      rv: null,
+      windowLength: '0 bars',
+      samplingInterval: '1h',
+      sampleCount: 0,
+      annualizationMethod: 'sqrt(8760) (365d x 24h continuous)',
+      calculatedAt: null,
+      source: 'Binance Spot Klines',
+      status: 'UNAVAILABLE',
+    },
+  },
+  orderBook: null,
+  publicTrades: [],
+  providerHealth: createInitialProviderHealth(),
+
   surfaceConfig: DEFAULT_SURFACE_CONFIG,
-  surfaceStatus: '9/9 REFERENCES',
-  surfaceFreshnessMs: 145,
-  surfaceCpuMs: 1.42,
-  surfaceModelVersion: 'hyperiv-set9-v3.2.0',
-  surfaceCalibrationTimestamp: BASE_TIMESTAMP,
-  injectButterflyViolation: false,
-  surfaceGrid: buildSurfaceGrid(DEFAULT_SURFACE_CONFIG, INITIAL_NINE_REFERENCES, 0, false),
-  telemetry: INITIAL_TELEMETRY,
-  risk: INITIAL_RISK,
-  opAgent: INITIAL_OP_AGENT,
-  hrAgent: INITIAL_HR_AGENT,
-  pnlAttribution: INITIAL_PNL_ATTRIBUTION,
-  opportunities: INITIAL_OPPORTUNITIES,
-  pipelineStages: INITIAL_PIPELINE_STAGES,
-  alerts: INITIAL_ALERTS,
-  auditEvents: INITIAL_AUDIT_EVENTS,
-  researchMetrics: INITIAL_RESEARCH_METRICS,
+  surfaceBuildMs: null,
+  surfaceUpdatedAt: null,
+  surfaceGrid: buildMarketSurfaceGrid(DEFAULT_SURFACE_CONFIG, []),
+
+  hypotheticalContracts: [],
+
+  pipelineStages: createInitialPipelineStages(),
+  alerts: [],
+  auditEvents: [],
 
   killSwitchDialogOpen: false,
   alertDrawerOpen: false,
   shortcutHelpOpen: false,
   researchMetricsOpen: false,
-  actionModal: {
-    open: false,
-    actionType: 'SIMULATE_HEDGE',
-    symbol: 'BTC-30DEC26-100K',
-  },
   surfaceResetNonce: 0,
   searchFocusNonce: 0,
-
   layout: createDefaultLayout('executive_risk'),
 
-  selectSymbol: (symbol) => set({ selectedSymbol: symbol }),
+  selectSymbol: (symbol) => set({ selectedSymbol: symbol, orderBook: null }),
   setSymbolSearchQuery: (q) => set({ symbolSearchQuery: q }),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+  setDataViewState: (dataViewState) => set({ dataViewState }),
+  setRoadmapPhase: (roadmapPhase) => set({ roadmapPhase }),
+  setRiskFreeRateAssumption: (rate) => set({ riskFreeRateAssumption: rate }),
 
-  setDataViewState: (viewState) => {
+  ingestInitialOptions: (options) => {
     const state = get();
-    let connectionState = state.telemetry.connectionState;
-    let surfaceStatus = deriveCalibrationStatus(state.references, viewState === 'stale');
+    if (state.isHalted) return;
+    const nowIso = new Date().toISOString();
 
-    if (viewState === 'disconnected') {
-      connectionState = 'disconnected';
-    } else if (viewState === 'stale') {
-      connectionState = 'degraded';
-      surfaceStatus = 'STALE';
-    } else if (viewState === 'ready') {
-      connectionState = 'connected';
+    // Pick a clean default active liquid BTC near-ATM option if none selected yet
+    let nextSelected = state.selectedSymbol;
+    if (!nextSelected || !options.some((o) => o.instrumentName === nextSelected)) {
+      const liquidBtc = options
+        .filter(
+          (o) =>
+            o.underlying === 'BTC' &&
+            o.impliedVolatility !== undefined &&
+            o.logMoneyness !== undefined
+        )
+        .sort(
+          (a, b) =>
+            Math.abs(a.logMoneyness ?? 1) +
+            (a.volumeUsd24h ? -0.05 : 0.2) -
+            (Math.abs(b.logMoneyness ?? 1) + (b.volumeUsd24h ? -0.05 : 0.2))
+        );
+      nextSelected = liquidBtc[0]?.instrumentName ?? options[0]?.instrumentName ?? '';
+    }
+
+    const t0 = performance.now();
+    const surfaceGrid = buildMarketSurfaceGrid(state.surfaceConfig, options);
+    const buildMs = Number((performance.now() - t0).toFixed(2));
+
+    const nextHealth = {
+      ...state.providerHealth,
+      deribit: {
+        ...state.providerHealth.deribit,
+        state: 'connected' as ConnectionState,
+        lastReceivedAt: nowIso,
+        ageMs: 0,
+        messageCount: state.providerHealth.deribit.messageCount + 1,
+        lastError: null,
+      },
+    };
+
+    const nextStages = state.pipelineStages.map((st) => {
+      if (st.stage === 1) {
+        return {
+          ...st,
+          status: 'LIVE' as const,
+          timestamp: nowIso,
+          failureReason: null,
+        };
+      }
+      if (st.stage === 2) {
+        return {
+          ...st,
+          status: 'LIVE' as const,
+          timestamp: nowIso,
+          latencyMs: buildMs,
+          failureReason: null,
+        };
+      }
+      return st;
+    });
+
+    const initAudit: AuditEvent = {
+      id: `AUD-INIT-${Date.now().toString().slice(-4)}`,
+      timestamp: nowIso,
+      category: 'PROVIDER_EVENT',
+      actor: 'Deribit Public REST',
+      symbol: 'BTC/ETH',
+      summary: `Discovered ${options.length} active non-expired Deribit option contracts`,
+      details: 'Read-only public market snapshot validated via Zod.',
+      readOnly: true,
+    };
+
+    set({
+      options,
+      selectedSymbol: nextSelected,
+      surfaceGrid,
+      surfaceBuildMs: buildMs,
+      surfaceUpdatedAt: nowIso,
+      providerHealth: nextHealth,
+      pipelineStages: nextStages,
+      dataViewState: computeCombinedViewState(nextHealth, options.length),
+      auditEvents: [initAudit, ...state.auditEvents].slice(0, 80),
+    });
+  },
+
+  ingestDeribitTickerUpdate: (instrumentName, updater, receiveLatencyMs) => {
+    const state = get();
+    if (state.isHalted) return;
+    const nowIso = new Date().toISOString();
+
+    let updatedAny = false;
+    const nextOptions = state.options.map((opt) => {
+      if (opt.instrumentName !== instrumentName) return opt;
+      updatedAny = true;
+      return updater(opt);
+    });
+    if (!updatedAny) return;
+
+    const nextHealth = {
+      ...state.providerHealth,
+      deribit: {
+        ...state.providerHealth.deribit,
+        state: 'connected' as ConnectionState,
+        lastReceivedAt: nowIso,
+        lastEmittedAt: nowIso,
+        ageMs: 0,
+        receiveLatencyMs,
+        messageCount: state.providerHealth.deribit.messageCount + 1,
+        lastError: null,
+      },
+    };
+
+    set({
+      options: nextOptions,
+      providerHealth: nextHealth,
+      dataViewState: 'ready',
+    });
+  },
+
+  ingestUnderlyingQuote: (quote, receiveLatencyMs) => {
+    const state = get();
+    if (state.isHalted) return;
+    const nowIso = new Date().toISOString();
+
+    const nextUnderlyings = { ...state.underlyings };
+    if (quote.source === 'coingecko') {
+      if (quote.underlying === 'BTC') nextUnderlyings.BTC_CG = quote;
+      else nextUnderlyings.ETH_CG = quote;
+    } else if (quote.source === 'binance') {
+      if (quote.underlying === 'BTC') nextUnderlyings.BTC = quote;
+      else nextUnderlyings.ETH = quote;
+    } else {
+      // Deribit index fallback if Binance not yet present
+      if (quote.underlying === 'BTC' && !nextUnderlyings.BTC) nextUnderlyings.BTC = quote;
+      if (quote.underlying === 'ETH' && !nextUnderlyings.ETH) nextUnderlyings.ETH = quote;
+    }
+
+    const src = quote.source;
+    const prevHealth = state.providerHealth[src];
+    const nextHealth = {
+      ...state.providerHealth,
+      [src]: {
+        ...prevHealth,
+        state: 'connected' as ConnectionState,
+        lastReceivedAt: nowIso,
+        lastEmittedAt: quote.timestamp,
+        ageMs: 0,
+        receiveLatencyMs: receiveLatencyMs ?? prevHealth.receiveLatencyMs,
+        messageCount: prevHealth.messageCount + 1,
+        lastError: null,
+      },
+    };
+
+    set({
+      underlyings: nextUnderlyings,
+      providerHealth: nextHealth,
+    });
+  },
+
+  ingestUnderlyingBars: (underlying, interval, bars) => {
+    const state = get();
+    const closes = bars.map((b) => b.closePrice);
+    const rvEstimate = computeRealizedVolatilityFromCloses(
+      closes,
+      interval,
+      underlying,
+      'Binance Spot Klines'
+    );
+    set({
+      bars: {
+        ...state.bars,
+        [underlying]: bars,
+      },
+      rvEstimates: {
+        ...state.rvEstimates,
+        [underlying]: rvEstimate,
+      },
+    });
+  },
+
+  ingestOrderBook: (book) => {
+    const state = get();
+    if (state.isHalted) return;
+    if (book.instrumentName !== state.selectedSymbol) return;
+    set({ orderBook: book });
+  },
+
+  ingestPublicTrades: (trades, replace = false) => {
+    const state = get();
+    if (state.isHalted || trades.length === 0) return;
+    const merged = replace
+      ? trades
+      : [...trades, ...state.publicTrades].filter(
+          (item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx
+        );
+    set({ publicTrades: merged.slice(0, 40) });
+  },
+
+  updateProviderStatus: (source, connState, error) => {
+    const state = get();
+    const prev = state.providerHealth[source];
+    const nextHealth = {
+      ...state.providerHealth,
+      [source]: {
+        ...prev,
+        state: connState,
+        lastError: error === undefined ? prev.lastError : error,
+      },
+    };
+
+    let nextAlerts = state.alerts;
+    if ((connState === 'error' || connState === 'reconnecting') && error) {
+      const alert: AlertItem = {
+        id: `ALT-${source}-${Date.now().toString().slice(-5)}`,
+        severity: connState === 'error' ? 'CRITICAL' : 'WARNING',
+        stateLabel: connState === 'error' ? 'BREACH' : 'DEGRADED',
+        module: 'diagnostics',
+        source: `${source.toUpperCase()} Feed`,
+        symbol: 'ALL',
+        title: `${source.toUpperCase()} ${connState.toUpperCase()}`,
+        message: error,
+        timestamp: new Date().toISOString(),
+        freshnessMs: prev.ageMs,
+        acknowledged: false,
+        acknowledgedAt: null,
+      };
+      nextAlerts = [alert, ...state.alerts].slice(0, 40);
     }
 
     set({
-      dataViewState: viewState,
-      surfaceStatus,
-      surfaceFreshnessMs: viewState === 'stale' ? 4850 : 145,
-      telemetry: {
-        ...state.telemetry,
-        connectionState,
-        deribitFeed: viewState === 'disconnected' ? 'disconnected' : viewState === 'stale' ? 'degraded' : 'connected',
-        cboeFeed: viewState === 'disconnected' ? 'disconnected' : 'connected',
-        perpFeed: viewState === 'disconnected' ? 'disconnected' : 'connected',
-        staleDurationMs: viewState === 'stale' ? 4850 : 0,
+      providerHealth: nextHealth,
+      alerts: nextAlerts,
+      dataViewState: state.isHalted
+        ? state.dataViewState
+        : computeCombinedViewState(nextHealth, state.options.length),
+    });
+  },
+
+  recordProviderReconnect: (source) => {
+    const state = get();
+    const prev = state.providerHealth[source];
+    set({
+      providerHealth: {
+        ...state.providerHealth,
+        [source]: {
+          ...prev,
+          reconnectCount: prev.reconnectCount + 1,
+        },
       },
     });
   },
 
-  setRoadmapPhase: (phase) => {
+  recordProviderValidationError: (source, message) => {
     const state = get();
-    const nextAudit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
-      timestamp: new Date().toISOString(),
-      category: 'ROADMAP_CHANGE',
-      actor: 'Desk Operator',
-      symbol: 'PORTFOLIO',
-      summary: `Switched simulation roadmap context to ${phase}`,
-      details: 'Updated product roadmap demonstration envelope without changing live state.',
-      simulationOnly: true,
+    const nowIso = new Date().toISOString();
+    const prev = state.providerHealth[source];
+    const nextHealth = {
+      ...state.providerHealth,
+      [source]: {
+        ...prev,
+        validationErrorCount: prev.validationErrorCount + 1,
+        lastError: message,
+      },
+    };
+    const audit: AuditEvent = {
+      id: `AUD-VAL-${Date.now().toString().slice(-5)}`,
+      timestamp: nowIso,
+      category: 'VALIDATION_ERROR',
+      actor: `${source.toUpperCase()} Zod Validator`,
+      symbol: 'FEED',
+      summary: `Rejected malformed payload from ${source}`,
+      details: message,
+      readOnly: true,
     };
     set({
-      roadmapPhase: phase,
-      auditEvents: [nextAudit, ...state.auditEvents].slice(0, 60),
+      providerHealth: nextHealth,
+      auditEvents: [audit, ...state.auditEvents].slice(0, 80),
     });
   },
 
-  applyTelemetryEnvelope: (payload, sequence) => {
+  tickFreshnessAges: () => {
     const state = get();
-    if (state.dataViewState !== 'ready' || state.isHalted) return;
-    set({
-      lastSequence: sequence,
-      surfaceCpuMs: payload.hyperIvLatencyMs ?? state.surfaceCpuMs,
-      telemetry: {
-        ...state.telemetry,
-        ...payload,
-      },
-      pipelineStages: state.pipelineStages.map((stage) => {
-        if (stage.stage === 2 && payload.hyperIvLatencyMs !== undefined) {
-          return { ...stage, latencyMs: payload.hyperIvLatencyMs, timestamp: new Date().toISOString() };
-        }
-        if (stage.stage === 4 && payload.ophrLatencyMs !== undefined) {
-          return {
-            ...stage,
-            latencyMs: Number((payload.ophrLatencyMs * 0.56).toFixed(2)),
-            timestamp: new Date().toISOString(),
-          };
-        }
-        return { ...stage, timestamp: new Date().toISOString() };
-      }),
-    });
-  },
+    if (state.isHalted) return;
+    const nowMs = Date.now();
+    let changed = false;
+    const nextHealth = { ...state.providerHealth };
 
-  applyMarketTick: (payload) => {
-    const state = get();
-    if (state.dataViewState !== 'ready' || state.isHalted) return;
+    for (const key of ['deribit', 'binance', 'coingecko'] as const) {
+      const h = nextHealth[key];
+      if (!h.lastReceivedAt) continue;
+      const ageMs = Math.max(0, nowMs - Date.parse(h.lastReceivedAt));
+      const isStale = ageMs > h.staleAfterMs;
+      const nextState: ConnectionState =
+        isStale && h.state === 'connected' ? 'stale' : h.state;
+      if (ageMs !== h.ageMs || nextState !== h.state) {
+        changed = true;
+        nextHealth[key] = {
+          ...h,
+          ageMs,
+          state: nextState,
+        };
+      }
+    }
 
-    const updatedStraddles = state.straddles.map((pos) => {
-      const spotMult = pos.underlying === 'BTC' ? 1 + payload.btcSpotDeltaPct : 1 + payload.ethSpotDeltaPct;
-      const newForward = Number((pos.forwardPrice * spotMult).toFixed(2));
-      const newIv = Number(Math.max(0.28, pos.iv + payload.ivJitter).toFixed(4));
-      const newRv = Number(Math.max(0.24, pos.rv + payload.rvJitter).toFixed(4));
-      const newSpread = Number((newIv - pos.predictedRv).toFixed(4));
-      const pnlDelta = Math.round(pos.theta * 0.02 + (pos.iv - newIv) * pos.vega * 0.4);
-
-      return {
-        ...pos,
-        forwardPrice: newForward,
-        iv: newIv,
-        rv: newRv,
-        ivRvSpread: newSpread,
-        dailyPnlUsd: pos.dailyPnlUsd + pnlDelta,
-      };
-    });
-
-    const totalDaily = updatedStraddles.reduce((acc, p) => acc + p.dailyPnlUsd, 0);
-    const totalGamma = updatedStraddles.reduce((acc, p) => acc + p.gammaPnlUsd, 0);
-    const stress = computeStressMatrix(
-      updatedStraddles,
-      state.risk.portfolioNetValue,
-      state.risk.contingencyMargin
-    );
-    const maintenanceMargin = Math.abs(stress.maxLossUsd) + state.risk.contingencyMargin;
-    const cashMarginRatio = maintenanceMargin / state.risk.cashAvailable;
-
-    const nowIso = new Date().toISOString();
-    const nextReferences = state.references.map((ref) => ({
-      ...ref,
-      iv: Number(Math.max(0.3, ref.iv + payload.ivJitter * 0.5).toFixed(4)),
-      ageMs: ref.status === 'PRESENT' ? 85 + ((payload.seedStep * 17 + ref.index * 23) % 160) : ref.ageMs,
-    }));
-
-    set({
-      streamTickStep: payload.seedStep,
-      straddles: updatedStraddles,
-      references: nextReferences,
-      surfaceCalibrationTimestamp: nowIso,
-      surfaceGrid: buildSurfaceGrid(
-        state.surfaceConfig,
-        nextReferences,
-        payload.seedStep * 0.15,
-        state.injectButterflyViolation
-      ),
-      pnlAttribution: reconcilePnlAttribution({
-        ...state.pnlAttribution,
-        realizedGamma: state.pnlAttribution.realizedGamma + Math.round((payload.seedStep % 3 - 1) * 45),
-        unrealizedGamma: totalGamma,
-      }),
-      risk: {
-        ...state.risk,
-        dailyPnl: totalDaily,
-        unrealizedGammaPnl: totalGamma,
-        maintenanceMargin,
-        cashMarginRatio,
-        maximumLoss: stress.maxLossUsd,
-        maxLossScenarioLabel: `Spot ${stress.maxLossPriceShock > 0 ? '+' : ''}${stress.maxLossPriceShock}% / Vol ${stress.maxLossVolShock > 0 ? '+' : ''}${stress.maxLossVolShock}%`,
-        lastUpdated: nowIso,
-      },
-    });
+    if (changed) {
+      set({
+        providerHealth: nextHealth,
+        dataViewState: computeCombinedViewState(nextHealth, state.options.length),
+      });
+    }
   },
 
   updateSurfaceConfig: (patch) => {
     const state = get();
     const nextConfig = { ...state.surfaceConfig, ...patch };
+    const t0 = performance.now();
+    const surfaceGrid = buildMarketSurfaceGrid(nextConfig, state.options);
+    const buildMs = Number((performance.now() - t0).toFixed(2));
     set({
       surfaceConfig: nextConfig,
-      surfaceGrid: buildSurfaceGrid(
-        nextConfig,
-        state.references,
-        state.streamTickStep * 0.15,
-        state.injectButterflyViolation
-      ),
+      surfaceGrid,
+      surfaceBuildMs: buildMs,
+      surfaceUpdatedAt: new Date().toISOString(),
     });
   },
 
   resetSurfaceView: () =>
-    set((state) => ({
-      surfaceConfig: DEFAULT_SURFACE_CONFIG,
-      surfaceResetNonce: state.surfaceResetNonce + 1,
-      surfaceGrid: buildSurfaceGrid(
-        DEFAULT_SURFACE_CONFIG,
-        state.references,
-        state.streamTickStep * 0.15,
-        state.injectButterflyViolation
-      ),
-    })),
+    set((state) => {
+      const t0 = performance.now();
+      const surfaceGrid = buildMarketSurfaceGrid(DEFAULT_SURFACE_CONFIG, state.options);
+      const buildMs = Number((performance.now() - t0).toFixed(2));
+      return {
+        surfaceConfig: DEFAULT_SURFACE_CONFIG,
+        surfaceResetNonce: state.surfaceResetNonce + 1,
+        surfaceGrid,
+        surfaceBuildMs: buildMs,
+      };
+    }),
 
-  setReferenceStatus: (index, status) => {
+  addHypotheticalContract: (contract) => {
     const state = get();
-    const nextRefs = state.references.map((r) =>
-      r.index === index
-        ? {
-            ...r,
-            status,
-            ageMs: status === 'STALE' ? 3800 : status === 'PRESENT' ? 120 : r.ageMs,
-          }
-        : r
-    );
-    const nextStatus = deriveCalibrationStatus(nextRefs, state.dataViewState === 'stale');
-    set({
-      references: nextRefs,
-      surfaceStatus: nextStatus,
-      surfaceGrid: buildSurfaceGrid(
-        state.surfaceConfig,
-        nextRefs,
-        state.streamTickStep * 0.15,
-        state.injectButterflyViolation
-      ),
-    });
-  },
-
-  restoreAllReferences: () => {
-    const state = get();
-    const nextRefs = state.references.map((r) => ({
-      ...r,
-      status: 'PRESENT' as const,
-      ageMs: 110 + r.index * 14,
-    }));
-    set({
-      references: nextRefs,
-      surfaceStatus: deriveCalibrationStatus(nextRefs, state.dataViewState === 'stale'),
-      surfaceGrid: buildSurfaceGrid(
-        state.surfaceConfig,
-        nextRefs,
-        state.streamTickStep * 0.15,
-        state.injectButterflyViolation
-      ),
-    });
-  },
-
-  toggleButterflyViolation: () => {
-    const state = get();
-    const nextFlag = !state.injectButterflyViolation;
-    set({
-      injectButterflyViolation: nextFlag,
-      surfaceGrid: buildSurfaceGrid(
-        state.surfaceConfig,
-        state.references,
-        state.streamTickStep * 0.15,
-        nextFlag
-      ),
-    });
-  },
-
-  setHrPolicy: (policy) => {
-    const state = get();
-    const nextAudit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
+    const id = `HYP-${Date.now().toString().slice(-5)}`;
+    const audit: AuditEvent = {
+      id: `AUD-HYP-${Date.now().toString().slice(-4)}`,
       timestamp: new Date().toISOString(),
-      category: 'SIM_HEDGE',
-      actor: 'HR-Agent Config',
-      symbol: state.selectedSymbol,
-      summary: `Switched HR-Agent hedging policy to ${policy}`,
-      details: `1-step TD router selected ${policy} from 30 candidate models (simulation only).`,
-      simulationOnly: true,
+      category: 'STRESS_SCENARIO',
+      actor: 'Hypothetical Stress Builder',
+      symbol: contract.instrumentName,
+      summary: `Added hypothetical ${contract.quantity >= 0 ? '+' : ''}${contract.quantity} ${contract.instrumentName}`,
+      details: 'User-entered hypothetical stress test — NOT account margin or live position.',
+      readOnly: true,
     };
     set({
-      hrAgent: {
-        ...state.hrAgent,
-        activePolicy: policy,
-        lastDecisionTimestamp: new Date().toISOString(),
-      },
-      auditEvents: [nextAudit, ...state.auditEvents].slice(0, 60),
+      hypotheticalContracts: [...state.hypotheticalContracts, { ...contract, id }],
+      auditEvents: [audit, ...state.auditEvents].slice(0, 80),
     });
   },
 
-  setHrRiskAversion: (lambda) =>
+  removeHypotheticalContract: (id) =>
     set((state) => ({
-      hrAgent: {
-        ...state.hrAgent,
-        riskAversionLambda: lambda,
-      },
+      hypotheticalContracts: state.hypotheticalContracts.filter((c) => c.id !== id),
     })),
 
-  simulateDrawdownBreach: () => {
-    const state = get();
-    const now = new Date().toISOString();
-    const breachAlert: AlertItem = {
-      id: `ALT-${Date.now().toString().slice(-4)}`,
-      severity: 'CRITICAL',
-      stateLabel: 'BREACH',
-      module: 'risk',
-      source: 'Drawdown Circuit Monitor',
-      symbol: state.selectedSymbol,
-      title: 'Simulated 5.34% Drawdown Breach (>5.0% Threshold)',
-      message:
-        'Simulated intraday portfolio drawdown reached 5.34%, triggering automated de-leveraging review.',
-      timestamp: now,
-      freshnessMs: 42,
-      acknowledged: false,
-      acknowledgedAt: null,
-    };
-    const nextAudit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
-      timestamp: now,
-      category: 'RISK_EVENT',
-      actor: 'Risk Simulator',
-      symbol: 'PORTFOLIO',
-      summary: 'Simulated 5.34% drawdown breach triggered',
-      details: 'Exceeds 5.00% drawdown circuit-breaker threshold (simulation only).',
-      simulationOnly: true,
-    };
-    set({
-      risk: {
-        ...state.risk,
-        drawdown: 0.0534,
-        thresholdState: 'breach',
-        triggerReason: 'Simulated drawdown 5.34% exceeded 5.00% circuit threshold',
-        lastUpdated: now,
-      },
-      alerts: [breachAlert, ...state.alerts],
-      auditEvents: [nextAudit, ...state.auditEvents].slice(0, 60),
-    });
-  },
-
-  clearSimulatedBreach: () => {
-    const state = get();
-    const now = new Date().toISOString();
-    set({
-      risk: {
-        ...state.risk,
-        drawdown: 0.0124,
-        thresholdState: state.isHalted ? 'halted' : 'normal',
-        triggerReason: state.isHalted
-          ? 'System HALTED via Master Kill Switch'
-          : 'Within strict 50% cash-margin & 5% drawdown envelopes',
-        lastUpdated: now,
-      },
-    });
-  },
+  updateHypotheticalQuantity: (id, quantity) =>
+    set((state) => ({
+      hypotheticalContracts: state.hypotheticalContracts.map((c) =>
+        c.id === id ? { ...c, quantity } : c
+      ),
+    })),
 
   acknowledgeAlert: (id) => {
     const state = get();
@@ -651,68 +991,30 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
     if (!target || target.acknowledged) return;
     const now = new Date().toISOString();
     const audit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
+      id: `AUD-ACK-${Date.now().toString().slice(-5)}`,
       timestamp: now,
       category: 'ALERT_ACK',
-      actor: 'Desk Operator',
+      actor: 'Operator',
       symbol: target.symbol,
       summary: `Acknowledged alert ${target.id}: ${target.title}`,
-      details: `Source: ${target.source} | Severity: ${target.severity}`,
-      simulationOnly: true,
+      details: target.message,
+      readOnly: true,
     };
     set({
       alerts: state.alerts.map((a) =>
         a.id === id ? { ...a, acknowledged: true, acknowledgedAt: now } : a
       ),
-      auditEvents: [audit, ...state.auditEvents].slice(0, 60),
+      auditEvents: [audit, ...state.auditEvents].slice(0, 80),
     });
   },
 
   acknowledgeAllAlerts: () => {
     const state = get();
-    const unacked = state.alerts.filter((a) => !a.acknowledged);
-    if (unacked.length === 0) return;
     const now = new Date().toISOString();
-    const audit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
-      timestamp: now,
-      category: 'ALERT_ACK',
-      actor: 'Desk Operator',
-      symbol: 'PORTFOLIO',
-      summary: `Acknowledged ${unacked.length} active alerts`,
-      details: 'Bulk acknowledgement retained in simulated audit trail.',
-      simulationOnly: true,
-    };
     set({
       alerts: state.alerts.map((a) =>
         a.acknowledged ? a : { ...a, acknowledged: true, acknowledgedAt: now }
       ),
-      auditEvents: [audit, ...state.auditEvents].slice(0, 60),
-    });
-  },
-
-  triggerSimulatedDislocationAlert: (symbol) => {
-    const state = get();
-    const sym = symbol ?? state.selectedSymbol;
-    const now = new Date().toISOString();
-    const newAlert: AlertItem = {
-      id: `ALT-${Date.now().toString().slice(-4)}`,
-      severity: 'WARNING',
-      stateLabel: 'DEGRADED',
-      module: 'pricing',
-      source: 'OP-Agent / Dislocation Scanner',
-      symbol: sym,
-      title: `Simulated Vol Dislocation Detected on ${sym}`,
-      message:
-        'IV/RV spread widened beyond transaction-cost + slippage threshold. Inspect HyperIV surface and model comparison.',
-      timestamp: now,
-      freshnessMs: 65,
-      acknowledged: false,
-      acknowledgedAt: null,
-    };
-    set({
-      alerts: [newAlert, ...state.alerts],
-      alertDrawerOpen: true,
     });
   },
 
@@ -722,11 +1024,9 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
       ...event,
       id: `AUD-${Date.now().toString().slice(-5)}`,
       timestamp: new Date().toISOString(),
-      simulationOnly: true,
+      readOnly: true,
     };
-    set({
-      auditEvents: [full, ...state.auditEvents].slice(0, 60),
-    });
+    set({ auditEvents: [full, ...state.auditEvents].slice(0, 80) });
   },
 
   setKillSwitchDialogOpen: (open) => set({ killSwitchDialogOpen: open }),
@@ -738,44 +1038,36 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
       id: `ALT-HALT-${Date.now().toString().slice(-3)}`,
       severity: 'CRITICAL',
       stateLabel: 'HALTED',
-      module: 'risk',
-      source: 'Master Circuit Breaker',
+      module: 'diagnostics',
+      source: 'Local Stream Freeze',
       symbol: 'ALL',
-      title: 'MASTER CIRCUIT BREAKER ENGAGED — SYSTEM HALTED',
-      message: `Simulated execution pipelines frozen. Reason: ${reason}. Use Demo Recovery to resume simulation.`,
+      title: 'LOCAL STREAM INGESTION FROZEN (HALTED)',
+      message: `Public WebSocket/REST UI ingestion paused locally. Reason: ${reason}. Read-only mode: no live orders exist.`,
       timestamp: now,
       freshnessMs: 0,
       acknowledged: false,
       acknowledgedAt: null,
     };
     const audit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
+      id: `AUD-HALT-${Date.now().toString().slice(-5)}`,
       timestamp: now,
       category: 'KILL_SWITCH',
-      actor: 'Desk Operator (Confirmed)',
+      actor: 'Operator (Confirmed)',
       symbol: 'ALL',
-      summary: 'Engaged Master Circuit Breaker (HALTED)',
-      details: `Reason: ${reason}. All simulated OPHR routing and action checklists blocked.`,
-      simulationOnly: true,
+      summary: 'Engaged Local Stream Freeze (HALTED)',
+      details: `Reason: ${reason}. Read-only mode; zero exchange orders exist.`,
+      readOnly: true,
     };
     set({
       isHalted: true,
       killSwitchDialogOpen: false,
-      risk: {
-        ...state.risk,
-        thresholdState: 'halted',
-        triggerReason: reason,
-        lastUpdated: now,
-      },
-      telemetry: {
-        ...state.telemetry,
-        cppRustEngineStatus: 'HALTED',
-      },
       pipelineStages: state.pipelineStages.map((s) =>
-        s.stage >= 3 ? { ...s, status: 'HALTED', failureReason: 'Master circuit breaker HALTED' } : s
+        s.stage <= 2
+          ? { ...s, status: 'HALTED', failureReason: 'Paused locally by operator' }
+          : s
       ),
-      alerts: [haltAlert, ...state.alerts],
-      auditEvents: [audit, ...state.auditEvents].slice(0, 60),
+      alerts: [haltAlert, ...state.alerts].slice(0, 40),
+      auditEvents: [audit, ...state.auditEvents].slice(0, 80),
     });
   },
 
@@ -783,124 +1075,27 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
     const state = get();
     const now = new Date().toISOString();
     const audit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
+      id: `AUD-REC-${Date.now().toString().slice(-5)}`,
       timestamp: now,
       category: 'KILL_SWITCH',
-      actor: 'Desk Operator (Demo Recovery)',
+      actor: 'Operator',
       symbol: 'ALL',
-      summary: 'Recovered simulation state from HALTED to NORMAL',
-      details: 'Demo recovery executed; simulated streams and OPHR pipeline restored.',
-      simulationOnly: true,
+      summary: 'Resumed Read-Only Public Data Ingestion',
+      details: 'Local stream freeze cleared; live public feeds resumed.',
+      readOnly: true,
     };
     set({
       isHalted: false,
-      risk: {
-        ...state.risk,
-        thresholdState: state.risk.drawdown >= 0.05 ? 'breach' : 'normal',
-        triggerReason: 'Demo recovery completed — within simulation thresholds',
-        lastUpdated: now,
-      },
-      telemetry: {
-        ...state.telemetry,
-        cppRustEngineStatus: 'NORMAL',
-      },
-      pipelineStages: state.pipelineStages.map((s) => ({
-        ...s,
-        status: 'NORMAL',
-        failureReason: null,
-      })),
-      auditEvents: [audit, ...state.auditEvents].slice(0, 60),
+      pipelineStages: state.pipelineStages.map((s) =>
+        s.stage <= 2 ? { ...s, status: 'LIVE', failureReason: null } : s
+      ),
+      auditEvents: [audit, ...state.auditEvents].slice(0, 80),
     });
   },
 
   setAlertDrawerOpen: (open) => set({ alertDrawerOpen: open }),
   setShortcutHelpOpen: (open) => set({ shortcutHelpOpen: open }),
   setResearchMetricsOpen: (open) => set({ researchMetricsOpen: open }),
-
-  openSimulatedAction: (actionType, symbol) =>
-    set((state) => ({
-      actionModal: {
-        open: true,
-        actionType,
-        symbol: symbol ?? state.selectedSymbol,
-      },
-    })),
-
-  closeSimulatedAction: () =>
-    set((state) => ({
-      actionModal: { ...state.actionModal, open: false },
-    })),
-
-  confirmSimulatedAction: (note) => {
-    const state = get();
-    const { actionType, symbol } = state.actionModal;
-    const now = new Date().toISOString();
-    const categoryMap: Record<SimulatedActionType, AuditEvent['category']> = {
-      INSPECT_SPREAD: 'RESEARCH_TICKET',
-      SIMULATE_HEDGE: 'SIM_HEDGE',
-      OPEN_STRESS_TEST: 'RISK_EVENT',
-      PREPARE_RESEARCH_TICKET: 'RESEARCH_TICKET',
-      PAUSE_SIMULATED_STRATEGY: 'STRATEGY_PAUSE',
-    };
-
-    const nextStraddles =
-      actionType === 'PAUSE_SIMULATED_STRATEGY'
-        ? state.straddles.map((s) =>
-            s.symbol === symbol
-              ? { ...s, status: s.status === 'PAUSED' ? ('ACTIVE' as const) : ('PAUSED' as const) }
-              : s
-          )
-        : state.straddles;
-
-    const nextHedges =
-      actionType === 'SIMULATE_HEDGE'
-        ? [
-            {
-              id: `HR-${Date.now().toString().slice(-4)}`,
-              timestamp: now,
-              instrument: symbol,
-              perpSymbol: symbol.startsWith('ETH') ? 'ETH-PERPETUAL' : 'BTC-PERPETUAL',
-              deltaBefore:
-                state.straddles.find((s) => s.symbol === symbol)?.delta ?? state.hrAgent.currentDelta,
-              deltaAfter: 0.0,
-              hedgeQty: Number(
-                (-(state.straddles.find((s) => s.symbol === symbol)?.delta ?? -0.042)).toFixed(3)
-              ),
-              execPrice: symbol.startsWith('ETH') ? 3565.0 : 99420.0,
-              slippageBps: 0.8,
-              policy: state.hrAgent.activePolicy,
-              simulated: true as const,
-            },
-            ...state.hrAgent.hedgeExecutions,
-          ].slice(0, 12)
-        : state.hrAgent.hedgeExecutions;
-
-    const audit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
-      timestamp: now,
-      category: categoryMap[actionType],
-      actor: 'Desk Operator (Simulated)',
-      symbol,
-      summary: `${actionType.replaceAll('_', ' ')} confirmed for ${symbol} (NO LIVE ORDER)`,
-      details:
-        note.trim().length > 0
-          ? `${note} — Simulation-only checklist verified; zero exchange order transmitted.`
-          : 'Simulation-only checklist verified; zero exchange order transmitted.',
-      simulationOnly: true,
-    };
-
-    set({
-      straddles: nextStraddles,
-      hrAgent: {
-        ...state.hrAgent,
-        hedgeExecutions: nextHedges,
-        lastDecisionTimestamp: now,
-      },
-      actionModal: { ...state.actionModal, open: false },
-      auditEvents: [audit, ...state.auditEvents].slice(0, 60),
-    });
-  },
-
   requestSearchFocus: () =>
     set((state) => ({ searchFocusNonce: state.searchFocusNonce + 1 })),
 
@@ -923,24 +1118,10 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
     }
   },
 
-  applyLayoutPreset: (preset) => {
-    const state = get();
-    const nextLayout = persistLayout(createDefaultLayout(preset));
-    const audit: AuditEvent = {
-      id: `AUD-${Date.now().toString().slice(-5)}`,
-      timestamp: new Date().toISOString(),
-      category: 'LAYOUT_CHANGE',
-      actor: 'Desk Operator',
-      symbol: 'WORKSPACE',
-      summary: `Applied saved demo layout: ${PRESET_LAYOUTS[preset].label}`,
-      details: 'Non-destructive UI display settings persisted locally.',
-      simulationOnly: true,
-    };
-    set({
-      layout: nextLayout,
-      auditEvents: [audit, ...state.auditEvents].slice(0, 60),
-    });
-  },
+  applyLayoutPreset: (preset) =>
+    set(() => ({
+      layout: persistLayout(createDefaultLayout(preset)),
+    })),
 
   setTableDensity: (density) =>
     set((state) => ({
@@ -971,7 +1152,9 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
 
   movePanel: (moduleId, panelId, direction) =>
     set((state) => {
-      const list = [...(state.layout.panelOrder[moduleId] ?? DEFAULT_PANEL_ORDERS[moduleId])];
+      const list = [
+        ...(state.layout.panelOrder[moduleId] ?? DEFAULT_PANEL_ORDERS[moduleId]),
+      ];
       const idx = list.indexOf(panelId);
       if (idx === -1) return state;
       const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
