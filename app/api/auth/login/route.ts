@@ -6,6 +6,7 @@ import {
   SESSION_COOKIE_NAME,
 } from '@/server/auth/authService';
 import { getPlatformEnvironmentConfig } from '@/server/config/platformConfig';
+import { withD1Mutation } from '@/server/db/d1Persistence';
 import { checkCsrfAndRateLimit, getRequestContext } from '@/server/http/apiContext';
 
 const LoginBodySchema = z.object({
@@ -15,7 +16,8 @@ const LoginBodySchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
-  const blocked = checkCsrfAndRateLimit(req, 'auth-login', 20);
+  return withD1Mutation(async () => {
+    const blocked = checkCsrfAndRateLimit(req, 'auth-login', 20);
   if (blocked) return blocked;
 
   const { sourceIp } = getRequestContext(req);
@@ -74,4 +76,5 @@ export async function POST(req: NextRequest) {
   });
 
   return res;
+  });
 }

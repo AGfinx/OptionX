@@ -34,8 +34,8 @@ export function AuthSessionModal() {
   useEffect(() => {
     if (open && authenticated) {
       fetch('/api/auth/sessions')
-        .then((r) => (r.ok ? r.json() : { sessions: [] }))
-        .then((d: { sessions?: ActiveSessionRow[] }) => setDevices(d.sessions ?? []))
+        .then((r) => (r.ok ? (r.json() as Promise<{ sessions?: ActiveSessionRow[] }>) : { sessions: [] }))
+        .then((d) => setDevices(d.sessions ?? []))
         .catch(() => setDevices([]));
     }
   }, [open, authenticated]);

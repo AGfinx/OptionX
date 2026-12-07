@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { withD1Mutation, withD1Read } from '@/server/db/d1Persistence';
 import { checkCsrfAndRateLimit, getRequestContext } from '@/server/http/apiContext';
 import {
   getOrgPortfolioSnapshot,
@@ -10,25 +11,28 @@ import {
 } from '@/server/portfolio/reconciliationService';
 
 export async function GET(req: NextRequest) {
-  const { user } = getRequestContext(req);
-  if (!user) {
+  return withD1Read(() => {
+    const { user } = getRequestContext(req);
+    if (!user) {
+      return NextResponse.json({
+        authenticated: false,
+        account: null,
+        positions: [],
+        fills: [],
+        riskLimits: null,
+        reports: [],
+      });
+    }
     return NextResponse.json({
-      authenticated: false,
-      account: null,
-      positions: [],
-      fills: [],
-      riskLimits: null,
-      reports: [],
+      authenticated: true,
+      ...getOrgPortfolioSnapshot(user.orgId),
     });
-  }
-  return NextResponse.json({
-    authenticated: true,
-    ...getOrgPortfolioSnapshot(user.orgId),
   });
 }
 
 export async function POST(req: NextRequest) {
-  const blocked = checkCsrfAndRateLimit(req, 'portfolio-post', 30);
+  return withD1Mutation(async () => {
+    const blocked = checkCsrfAndRateLimit(req, 'portfolio-post', 30);
   if (blocked) return blocked;
 
   const { user, session } = getRequestContext(req);
@@ -104,4 +108,5 @@ export async function POST(req: NextRequest) {
       { status: msg.startsWith('FORBIDDEN') ? 403 : 400 }
     );
   }
+  });
 }

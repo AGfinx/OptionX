@@ -5,50 +5,54 @@ import {
   SESSION_COOKIE_NAME,
 } from '@/server/auth/authService';
 import { getPlatformEnvironmentConfig } from '@/server/config/platformConfig';
+import { withD1Mutation, withD1Read } from '@/server/db/d1Persistence';
 import { getPlatformStore } from '@/server/db/platformStore';
 import { checkCsrfAndRateLimit, getRequestContext } from '@/server/http/apiContext';
 import { getRuntimeModeSnapshot } from '@/server/system/systemService';
 
 export async function GET(req: NextRequest) {
-  const { session } = getRequestContext(req);
-  const mode = getRuntimeModeSnapshot();
-  const store = getPlatformStore();
+  return withD1Read(() => {
+    const { session } = getRequestContext(req);
+    const mode = getRuntimeModeSnapshot();
+    const store = getPlatformStore();
 
-  if (!session) {
+    if (!session) {
+      return NextResponse.json({
+        authenticated: false,
+        session: null,
+        organization: null,
+        operatingMode: mode.operatingMode,
+        modeLabel: mode.modeLabel,
+        featureFlags: mode.featureFlags,
+        haltReason: mode.haltReason,
+      });
+    }
+
+    const org = store.organizations.get(session.orgId) ?? null;
     return NextResponse.json({
-      authenticated: false,
-      session: null,
-      organization: null,
+      authenticated: true,
+      session: {
+        sessionId: session.sessionId,
+        userId: session.userId,
+        orgId: session.orgId,
+        role: session.role,
+        email: session.email,
+        displayName: session.displayName,
+        mfaVerified: session.mfaVerified,
+        expiresAt: session.expiresAt,
+      },
+      organization: org,
       operatingMode: mode.operatingMode,
       modeLabel: mode.modeLabel,
       featureFlags: mode.featureFlags,
       haltReason: mode.haltReason,
     });
-  }
-
-  const org = store.organizations.get(session.orgId) ?? null;
-  return NextResponse.json({
-    authenticated: true,
-    session: {
-      sessionId: session.sessionId,
-      userId: session.userId,
-      orgId: session.orgId,
-      role: session.role,
-      email: session.email,
-      displayName: session.displayName,
-      mfaVerified: session.mfaVerified,
-      expiresAt: session.expiresAt,
-    },
-    organization: org,
-    operatingMode: mode.operatingMode,
-    modeLabel: mode.modeLabel,
-    featureFlags: mode.featureFlags,
-    haltReason: mode.haltReason,
   });
 }
 
 export async function POST(req: NextRequest) {
-  const blocked = checkCsrfAndRateLimit(req, 'auth-refresh', 30);
+  return withD1Mutation(() => {
+    const blocked = checkCsrfAndRateLimit(req, 'auth-refresh', 30);
   if (blocked) return blocked;
 
   const { session } = getRequestContext(req);
@@ -85,4 +89,5 @@ export async function POST(req: NextRequest) {
     maxAge: cfg.refreshTtlSeconds,
   });
   return res;
+  });
 }

@@ -15,7 +15,9 @@
     "cf:build": "next build && opennextjs-cloudflare build --skipNextBuild",
     "cf:preview": "opennextjs-cloudflare preview",
     "cf:deploy": "opennextjs-cloudflare deploy",
-    "cf:typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
+    "cf:typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
+    "d1:migrate:local": "wrangler d1 migrations apply optionx-db --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply optionx-db --remote"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.6",
