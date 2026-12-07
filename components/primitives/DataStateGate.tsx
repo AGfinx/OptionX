@@ -15,65 +15,51 @@ export function DataStateGate({
   const dataViewState = useCockpitStore((s) => s.dataViewState);
   const providerHealth = useCockpitStore((s) => s.providerHealth);
 
-  if (dataViewState === 'loading') {
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="rounded border border-[var(--border)] bg-[var(--bg-panel)] p-4"
-      >
-        <div className="flex items-center justify-between mb-3">
-          <StatusBadge label="CONNECTING PUBLIC FEEDS" tone="cyan" />
-          <span className="text-xs text-[var(--text-muted)] font-mono-num">
+  return (
+    <div className="space-y-2">
+      {dataViewState === 'loading' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--cyan-hyperiv)]/40 bg-[var(--cyan-muted)] px-3 py-1.5 text-xs"
+        >
+          <StatusBadge label="CONNECTING PUBLIC FEEDS" tone="cyan" compact />
+          <span className="text-[11px] text-[var(--text-muted)] font-mono-num">
             Loading live Deribit &amp; Binance snapshots for {moduleTitle}...
           </span>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 animate-pulse">
-          <div className="h-24 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]" />
-          <div className="h-24 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]" />
-          <div className="h-24 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]" />
-        </div>
-      </div>
-    );
-  }
+      )}
 
-  if (dataViewState === 'empty') {
-    return (
-      <div className="rounded border border-[var(--border)] bg-[var(--bg-panel)] p-6 text-center">
-        <Database className="h-6 w-6 text-[var(--text-muted)] mx-auto mb-2" aria-hidden="true" />
-        <div className="text-sm font-semibold text-[var(--text-primary)]">
-          No Active Options Returned by Deribit Public API in {moduleTitle}
+      {dataViewState === 'empty' && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-1.5 text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <Database className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="text-[11px] text-[var(--text-muted)]">
+              No active contracts returned yet for {moduleTitle}; waiting for Deribit / Paper Market snapshot.
+            </span>
+          </div>
         </div>
-        <p className="text-xs text-[var(--text-muted)] mt-1">
-          Waiting for active non-expired BTC/ETH option contracts from Deribit.
-        </p>
-      </div>
-    );
-  }
+      )}
 
-  if (dataViewState === 'error') {
-    return (
-      <div
-        role="alert"
-        className="rounded border border-[var(--red-risk)]/60 bg-[var(--bg-panel)] p-5"
-      >
-        <div className="flex items-center justify-between">
-          <StatusBadge label="PUBLIC FEED ERROR" tone="breach" />
+      {dataViewState === 'error' && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--red-risk)]/60 bg-[var(--red-muted)] px-3 py-1.5 text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 text-[var(--red-risk)]" aria-hidden="true" />
+            <StatusBadge label="PUBLIC FEED ERROR" tone="breach" compact />
+            <span className="font-mono-num text-[11px] text-[var(--text-primary)]">
+              Deribit: {providerHealth.deribit.lastError ?? 'Unavailable'} | Binance:{' '}
+              {providerHealth.binance.lastError ?? 'Unavailable'}
+            </span>
+          </div>
         </div>
-        <div className="mt-2 flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-          <AlertTriangle className="h-4 w-4 text-[var(--red-risk)]" aria-hidden="true" />
-          <span>Unable to load live public feeds for {moduleTitle}</span>
-        </div>
-        <p className="mt-1 text-xs text-[var(--text-muted)] font-mono-num">
-          Deribit: {providerHealth.deribit.lastError ?? 'Unavailable'} | Binance:{' '}
-          {providerHealth.binance.lastError ?? 'Unavailable'}
-        </p>
-      </div>
-    );
-  }
+      )}
 
-  return (
-    <div className="space-y-2">
       {(dataViewState === 'stale' || dataViewState === 'disconnected') && (
         <div
           role="status"

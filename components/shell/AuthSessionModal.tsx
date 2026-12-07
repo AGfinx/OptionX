@@ -19,9 +19,11 @@ export function AuthSessionModal() {
   const authenticated = usePlatformStore((s) => s.authenticated);
   const session = usePlatformStore((s) => s.session);
   const organization = usePlatformStore((s) => s.organization);
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
   const lastApiError = usePlatformStore((s) => s.lastApiError);
   const login = usePlatformStore((s) => s.login);
   const verifyMfa = usePlatformStore((s) => s.verifyMfa);
+  const switchMode = usePlatformStore((s) => s.switchMode);
   const logout = usePlatformStore((s) => s.logout);
 
   const [email, setEmail] = useState('trader@hyperiv.local');
@@ -212,11 +214,25 @@ export function AuthSessionModal() {
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                {session?.mfaVerified && operatingMode !== 'PAPER_TRADING' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await switchMode('PAPER_TRADING', {
+                        reason: 'Enabled paper trading from session modal',
+                      });
+                      if (ok) setOpen(false);
+                    }}
+                    className="rounded border border-[var(--amber-warning)] bg-[var(--amber-muted)] px-3 py-1 font-semibold text-[var(--amber-warning)]"
+                  >
+                    Enable PAPER_TRADING Mode
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => logout()}
-                  className="rounded border border-[var(--red-risk)]/60 bg-[var(--red-muted)] px-3 py-1 text-[var(--red-risk)]"
+                  className="rounded border border-[var(--red-risk)]/60 bg-[var(--red-muted)] px-3 py-1 text-[var(--red-risk)] ml-auto"
                 >
                   Sign Out &amp; Revoke Session
                 </button>

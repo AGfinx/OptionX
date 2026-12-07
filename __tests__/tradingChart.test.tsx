@@ -359,6 +359,49 @@ describe('TradingView Lightweight Charts integration, adapters & safety', () => 
     expect(mockRemove).toHaveBeenCalledTimes(1);
   });
 
+  it('renders candlestick data cleanly when OHLCV bars arrive asynchronously after initial empty mount', () => {
+    const delayedCandles = Array.from({ length: 12 }, (_, i) => ({
+      time: (1796290000 + i * 3600) as UTCTimestamp,
+      open: 51000 + i * 25,
+      high: 51100 + i * 25,
+      low: 50950 + i * 25,
+      close: 51050 + i * 25,
+    }));
+
+    const { rerender, unmount } = render(
+      <TradingChart
+        symbol="BTCUSDT"
+        mode="price"
+        interval="1h"
+        source="Binance Public OHLCV"
+        operatingModeLabel="READ-ONLY MODE"
+        candles={[]}
+        status="reconnecting"
+      />
+    );
+
+    expect(mockCreateChart).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TradingChart
+        symbol="BTCUSDT"
+        mode="price"
+        interval="1h"
+        source="Binance Public OHLCV"
+        operatingModeLabel="READ-ONLY MODE"
+        candles={delayedCandles}
+        status="live"
+      />
+    );
+
+    expect(mockCreateChart).toHaveBeenCalledTimes(1);
+    expect(mockSetData).toHaveBeenCalledWith(delayedCandles);
+    expect(mockFitContent).toHaveBeenCalled();
+
+    unmount();
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+  });
+
   it('contains zero direct order API calls inside chart modules', () => {
     const chartDirs = [
       path.join(process.cwd(), 'components', 'charts'),

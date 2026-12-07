@@ -319,6 +319,7 @@ export async function fetchDeribitOrderBookAndTrades(instrumentName: string): Pr
 
 export type DeribitCallbacks = {
   onStatus: (state: ConnectionState, error?: string | null) => void;
+  onHeartbeat?: (receivedAt: string) => void;
   onTicker: (ticker: DeribitTickerPayload, receivedAt: string, receiveLatencyMs: number) => void;
   onIndexPrice: (quote: LiveUnderlyingQuote) => void;
   onOrderBook: (book: OrderBookSnapshot) => void;
@@ -432,6 +433,7 @@ export class DeribitWsClient {
 
         const msg = parsedMsg.data;
         if (msg.method === 'heartbeat') {
+          this.callbacks.onHeartbeat?.(receivedAt);
           if (msg.params?.type === 'test_request') {
             this.sendRpc('public/test', {});
           }

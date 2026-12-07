@@ -4,8 +4,10 @@ import React from 'react';
 import { Bot, RotateCcw } from 'lucide-react';
 import {
   formatPct,
+  formatSignedUsd,
   formatSignedVolPts,
   formatTimestampTime,
+  formatUsd,
 } from '@/lib/formatters';
 import { UNAVAILABLE_PUBLIC_LABEL } from '@/lib/schemas/cockpit';
 import type { StrategyState } from '@/server/types/domain';
@@ -23,10 +25,14 @@ export function OphrView() {
   const layout = useCockpitStore((s) => s.layout);
   const restoreAllPanels = useCockpitStore((s) => s.restoreAllPanels);
 
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
+  const account = usePlatformStore((s) => s.account);
+  const fills = usePlatformStore((s) => s.fills);
   const strategies = usePlatformStore((s) => s.strategies);
   const authenticated = usePlatformStore((s) => s.authenticated);
   const lastApiError = usePlatformStore((s) => s.lastApiError);
   const updateStrategyState = usePlatformStore((s) => s.updateStrategyState);
+  const setAuthModalOpen = usePlatformStore((s) => s.setAuthModalOpen);
 
   const selectedOption =
     options.find((o) => o.instrumentName === selectedSymbol) ?? options[0];
@@ -100,6 +106,21 @@ export function OphrView() {
                   </div>
                 </div>
               </div>
+
+              {!authenticated && (
+                <div className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--bg-base)] px-2.5 py-2 text-[11px]">
+                  <span className="text-[var(--text-muted)]">
+                    Sign in to manage server strategy execution permissions.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="rounded border border-[var(--cyan-hyperiv)] bg-[var(--cyan-muted)] px-2.5 py-1 text-[var(--cyan-hyperiv)]"
+                  >
+                    Sign In
+                  </button>
+                </div>
+              )}
 
               {authenticated && strategies.length > 0 && (
                 <div className="space-y-1.5">
@@ -211,20 +232,64 @@ export function OphrView() {
             id={id}
             moduleId="ophr"
             title="Portfolio PnL Attribution Waterfall"
-            subtitle="Requires Private Account Positions & Execution History"
+            subtitle={
+              operatingMode !== 'READ_ONLY' && account
+                ? `Simulated ${account.accountType} Equity & Fill Attribution`
+                : 'Requires Private Account Positions & Execution History'
+            }
             defaultWide
             headerRight={
-              <StatusBadge label="ACCOUNT NOT CONNECTED" tone="muted" compact />
+              operatingMode !== 'READ_ONLY' && account ? (
+                <StatusBadge label="PAPER PNL LEDGER" tone="warning" compact />
+              ) : (
+                <StatusBadge label="ACCOUNT NOT CONNECTED" tone="muted" compact />
+              )
             }
           >
-            <div className="rounded border border-[var(--amber-warning)]/50 bg-[var(--bg-base)] p-4 space-y-2 text-xs">
-              <div className="font-mono-num font-semibold text-[var(--amber-warning)]">
-                PORTFOLIO ACCOUNT DATA NOT CONNECTED — {UNAVAILABLE_PUBLIC_LABEL}
+            {operatingMode === 'READ_ONLY' || !account ? (
+              <div className="rounded border border-[var(--amber-warning)]/50 bg-[var(--bg-base)] p-4 space-y-2 text-xs">
+                <div className="font-mono-num font-semibold text-[var(--amber-warning)]">
+                  PORTFOLIO ACCOUNT DATA NOT CONNECTED — {UNAVAILABLE_PUBLIC_LABEL}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  PnL attribution waterfall requires live or paper filled positions. Switch to PAPER_TRADING mode and submit paper orders to accumulate paper fills.
+                </p>
               </div>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                PnL attribution waterfall requires live or paper filled positions. Switch to PAPER_TRADING mode and submit paper orders to accumulate paper fills.
-              </p>
-            </div>
+            ) : (
+              <div className="space-y-3 text-xs font-mono-num">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Starting Cash</div>
+                    <div>{formatUsd(account.startingCashUsd ?? account.initialEquityUsd)}</div>
+                  </div>
+                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Realized PnL</div>
+                    <div className={(account.realizedPnlUsd ?? 0) >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'}>
+                      {formatSignedUsd(account.realizedPnlUsd ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Unrealized PnL</div>
+                    <div className={(account.unrealizedPnlUsd ?? 0) >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'}>
+                      {formatSignedUsd(account.unrealizedPnlUsd ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Today&apos;s Fees</div>
+                    <div className="text-[var(--amber-warning)]">-{formatUsd(account.todayFeesUsd ?? 0)}</div>
+                  </div>
+                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">Net Liq Value</div>
+                    <div className="text-[var(--cyan-hyperiv)] font-semibold">
+                      {formatUsd(account.netLiquidationValueUsd ?? account.cashBalanceUsd)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Recorded Paper Fills: {fills.length}
+                </div>
+              </div>
+            )}
           </WorkspacePanel>
         );
 

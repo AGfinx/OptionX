@@ -92,6 +92,11 @@ export function TradingChart({
   const markersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const markerTargetRef = useRef<ISeriesApi<'Candlestick'> | ISeriesApi<'Line'> | null>(null);
   const macdHistRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const prevCandlesMetaRef = useRef<{
+    len: number;
+    firstTime: unknown;
+    lastTime: unknown;
+  }>({ len: 0, firstTime: undefined, lastTime: undefined });
 
   const [activeIndicators, setActiveIndicators] = useState<IndicatorId[]>(['EMA_12']);
   const [showVolume, setShowVolume] = useState(true);
@@ -384,8 +389,41 @@ export function TradingChart({
     const volSeries = volumeSeriesRef.current;
     if (!chart || !candleSeries || !volSeries) return;
 
-    candleSeries.setData(candles);
-    volSeries.setData(showVolume && candles.length > 0 ? volume : []);
+    const prevMeta = prevCandlesMetaRef.current;
+    const firstTime = candles[0]?.time;
+    const lastCandle = candles[candles.length - 1];
+    const lastTime = lastCandle?.time;
+    const canIncrementalUpdate =
+      candles.length > 0 &&
+      typeof candleSeries.update === 'function' &&
+      prevMeta.len === candles.length &&
+      prevMeta.firstTime === firstTime &&
+      prevMeta.lastTime === lastTime;
+
+    if (canIncrementalUpdate && lastCandle) {
+      candleSeries.update(lastCandle);
+      const lastVol = volume[volume.length - 1];
+      if (showVolume && lastVol && typeof volSeries.update === 'function') {
+        volSeries.update(lastVol);
+      } else {
+        volSeries.setData(showVolume && candles.length > 0 ? volume : []);
+      }
+    } else {
+      candleSeries.setData(candles);
+      volSeries.setData(showVolume && candles.length > 0 ? volume : []);
+      if (candles.length > 0 && prevMeta.len === 0) {
+        const el = containerRef.current;
+        if (el && el.clientWidth > 0) {
+          chart.applyOptions({ width: Math.floor(el.clientWidth) });
+        }
+        chart.timeScale().fitContent();
+      }
+    }
+    prevCandlesMetaRef.current = {
+      len: candles.length,
+      firstTime,
+      lastTime,
+    };
 
     const allLines = [...lines, ...indicatorOutputs.lineOverlays];
     const desiredLabels = new Set(allLines.map((l) => l.label));
@@ -537,15 +575,14 @@ export function TradingChart({
           status={status}
           reason={statusNote ?? 'Waiting for real public market data observations...'}
         />
-      ) : (
-        <div
-          ref={containerRef}
-          className={`w-full rounded border border-[var(--border-subtle)] overflow-hidden ${
-            isFullscreen ? 'flex-1 min-h-[420px]' : 'h-[320px]'
-          }`}
-          aria-label={`${symbol} interactive financial chart (${modeLabelMap[mode]})`}
-        />
-      )}
+      ) : null}
+      <div
+        ref={containerRef}
+        className={`w-full rounded border border-[var(--border-subtle)] overflow-hidden ${
+          isFullscreen ? 'flex-1 min-h-[420px]' : 'h-[320px]'
+        } ${chartInitError || !hasRenderableData ? 'hidden' : ''}`}
+        aria-label={`${symbol} interactive financial chart (${modeLabelMap[mode]})`}
+      />
 
       {/* Real Markers Strip (clickable for details without inventing live executions) */}
       {markers.length > 0 && (

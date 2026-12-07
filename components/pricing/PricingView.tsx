@@ -12,6 +12,7 @@ import {
   formatUsd,
 } from '@/lib/formatters';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
 import { DataStateGate } from '@/components/primitives/DataStateGate';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
 import { WorkspacePanel } from '@/components/primitives/WorkspacePanel';
@@ -27,6 +28,7 @@ export function PricingView() {
   const setRiskFreeRate = useCockpitStore((s) => s.setRiskFreeRateAssumption);
   const layout = useCockpitStore((s) => s.layout);
   const restoreAllPanels = useCockpitStore((s) => s.restoreAllPanels);
+  const setOrderPrefill = usePlatformStore((s) => s.setOrderPrefill);
 
   const selectedOption = useMemo(
     () => options.find((o) => o.instrumentName === selectedSymbol) ?? options[0],
@@ -295,6 +297,23 @@ export function PricingView() {
                           className={`${densityRowClass} space-x-1 whitespace-nowrap`}
                           onClick={(e) => e.stopPropagation()}
                         >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectSymbol(option.instrumentName);
+                              setOrderPrefill({
+                                instrument: option.instrumentName,
+                                side: (spread ?? 0) >= 0 ? 'SELL' : 'BUY',
+                                quantity: 1,
+                                orderType: 'LIMIT',
+                                strategyTag: 'pricing-screener',
+                              });
+                              router.push('/');
+                            }}
+                            className="rounded border border-[var(--cyan-hyperiv)]/50 px-1.5 py-0.5 text-[10px] text-[var(--cyan-hyperiv)]"
+                          >
+                            Paper Trade
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

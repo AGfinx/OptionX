@@ -9,6 +9,10 @@ import {
   PaperTradingExchangeAdapter,
   type ExchangeAdapter,
 } from '@/server/exchanges/exchangeAdapter';
+import {
+  computeSingleFillAccounting,
+  recomputeAccountMetrics,
+} from '@/server/portfolio/accounting';
 import type {
   AccountRecord,
   FillRecord,
@@ -52,6 +56,19 @@ export function getOrgPortfolioSnapshot(orgId: string): {
         (p) => p.orgId === orgId && p.accountId === account.accountId
       )
     : [];
+  const openOrders = account
+    ? Array.from(store.orders.values()).filter(
+        (o) =>
+          o.orgId === orgId &&
+          o.accountId === account.accountId &&
+          (o.status === 'ACKNOWLEDGED' || o.status === 'PARTIALLY_FILLED')
+      )
+    : [];
+
+  if (account) {
+    recomputeAccountMetrics({ account, positions, openOrders });
+  }
+
   const fills = store.fills.filter((f) => f.orgId === orgId).slice(0, 50);
   const riskLimits = store.riskLimits.get(orgId) ?? null;
   const reports = store.reconciliationReports
@@ -280,21 +297,29 @@ export function replayPaperEvents(orgId: string, accountId: string): {
     .reverse();
 
   let cash = acct.initialEquityUsd;
-  const posMap: Record<string, number> = {};
+  const posQtyMap: Record<string, number> = {};
+  const posAvgMap: Record<string, number> = {};
 
   for (const fill of orgFills) {
-    const notional = fill.fillQty * fill.fillPriceUsd;
-    cash -= fill.feeUsd + (fill.side === 'BUY' ? notional * 0.2 : 0);
-    const signed = fill.side === 'BUY' ? fill.fillQty : -fill.fillQty;
-    posMap[fill.instrument] = Number(
-      ((posMap[fill.instrument] ?? 0) + signed).toFixed(6)
-    );
+    const prevQty = posQtyMap[fill.instrument] ?? 0;
+    const prevAvg = posAvgMap[fill.instrument] ?? 0;
+    const res = computeSingleFillAccounting({
+      prevQty,
+      prevAvgEntryUsd: prevAvg,
+      side: fill.side,
+      fillQty: fill.fillQty,
+      fillPriceUsd: fill.fillPriceUsd,
+      feeUsd: fill.feeUsd,
+    });
+    cash = Number((cash + res.cashDeltaUsd).toFixed(2));
+    posQtyMap[fill.instrument] = res.nextNetQty;
+    posAvgMap[fill.instrument] = res.nextAvgEntryUsd;
   }
 
   return {
     initialCashUsd: acct.initialEquityUsd,
     replayedCashUsd: Number(cash.toFixed(2)),
-    replayedPositions: posMap,
+    replayedPositions: posQtyMap,
     fillCount: orgFills.length,
   };
 }

@@ -4,18 +4,25 @@ import {
   broadcastPlatformEvent,
   getPlatformStore,
 } from '@/server/db/platformStore';
+import { computePositionMarginImpact } from '@/server/portfolio/accounting';
 import type {
   AccountRecord,
   CreateOrderRequest,
   RiskCheckResult,
   UserRecord,
+  ValidationIssue,
 } from '@/server/types/domain';
 
 const MARKET_STALE_THRESHOLD_MS = 15_000;
 
+function normalizePriceUsd(rawPrice: number | undefined, spot: number): number | undefined {
+  if (rawPrice === undefined) return undefined;
+  return rawPrice < 5 ? rawPrice * spot : rawPrice;
+}
+
 /**
- * Mandatory server-side pre-trade risk engine (19 deterministic checks).
- * Frontend checks are informational only; orders cannot enter SUBMITTING unless this returns approved=true.
+ * Mandatory server-side pre-trade risk engine (19 deterministic checks + structured errors/warnings).
+ * Frontend checks are informational only; orders cannot enter SUBMITTING unless approved=true.
  */
 export function evaluatePreTradeRisk(params: {
   user: UserRecord;
@@ -28,15 +35,38 @@ export function evaluatePreTradeRisk(params: {
   const limits = store.riskLimits.get(params.user.orgId);
   const strategy = store.strategies.get(params.order.strategyId);
   const mode = store.operatingMode;
+
   const checks: RiskCheckResult['checks'] = [];
+  const errors: ValidationIssue[] = [];
+  const warnings: ValidationIssue[] = [];
+
+  const pushCheck = (entry: RiskCheckResult['checks'][number]) => {
+    checks.push(entry);
+    if (entry.status === 'block') {
+      errors.push({
+        code: entry.code ?? entry.name.toUpperCase(),
+        message: entry.reason ?? `Risk check ${entry.name} blocked order`,
+        field: entry.field,
+        severity: 'error',
+      });
+    } else if (entry.status === 'warn') {
+      warnings.push({
+        code: entry.code ?? entry.name.toUpperCase(),
+        message: entry.reason ?? `Risk warning for ${entry.name}`,
+        field: entry.field,
+        severity: 'warning',
+      });
+    }
+  };
 
   // 1. User permission
   const canCreatePaper = hasPermission(params.user.role, 'create_paper_order');
   const canRequestLive = hasPermission(params.user.role, 'request_live_order');
   const userPermOk =
     mode === 'CONTROLLED_LIVE_TRADING' ? canRequestLive : canCreatePaper;
-  checks.push({
+  pushCheck({
     name: 'user_permission',
+    code: 'PERMISSION_DENIED',
     status: userPermOk ? 'pass' : 'block',
     value: params.user.role,
     reason: userPermOk
@@ -49,8 +79,9 @@ export function evaluatePreTradeRisk(params: {
     Boolean(org) &&
     (mode !== 'CONTROLLED_LIVE_TRADING' ||
       (Boolean(org?.liveTradingAllowlisted) && params.user.liveTradingAllowlisted));
-  checks.push({
+  pushCheck({
     name: 'organization_permission',
+    code: 'ORG_NOT_ALLOWLISTED',
     status: orgOk ? 'pass' : 'block',
     value: org?.orgId ?? 'missing',
     reason: orgOk
@@ -63,8 +94,9 @@ export function evaluatePreTradeRisk(params: {
     (mode === 'PAPER_TRADING' && store.featureFlags.paperTradingEnabled) ||
     (mode === 'CONTROLLED_LIVE_TRADING' &&
       store.featureFlags.controlledLiveTradingEnabled);
-  checks.push({
+  pushCheck({
     name: 'operating_mode',
+    code: mode === 'HALTED' ? 'KILL_SWITCH_ACTIVE' : 'MODE_BLOCKED',
     status: modeAllowsOrders ? 'pass' : 'block',
     value: mode,
     reason: modeAllowsOrders
@@ -72,117 +104,183 @@ export function evaluatePreTradeRisk(params: {
       : `Operating mode ${mode} or feature flag blocks order submission`,
   });
 
-  // 4. Exchange connectivity
+  // 4. Exchange connectivity / market data availability (fail closed)
   const exConnected = params.order.marketContext?.exchangeConnected ?? true;
-  checks.push({
+  const hasMarketQuote =
+    params.order.marketContext?.markUsd !== undefined ||
+    params.order.marketContext?.bid !== undefined ||
+    params.order.marketContext?.ask !== undefined;
+  const marketAvailable = exConnected && hasMarketQuote;
+  pushCheck({
     name: 'exchange_connectivity',
-    status: exConnected ? 'pass' : 'block',
-    value: exConnected ? 'connected' : 'disconnected',
-    reason: exConnected ? undefined : 'Exchange market feed disconnected',
+    code: 'MARKET_DATA_UNAVAILABLE',
+    status: marketAvailable ? 'pass' : 'block',
+    value: !exConnected ? 'disconnected' : hasMarketQuote ? 'connected' : 'missing_quote',
+    reason: !exConnected
+      ? 'Market data feed disconnected; failing closed.'
+      : !hasMarketQuote
+        ? 'Required market quote is unavailable; failing closed.'
+        : undefined,
   });
 
   // 5. Market-data freshness
   const ageMs = params.order.marketContext?.dataAgeMs ?? 0;
   const freshOk = ageMs <= MARKET_STALE_THRESHOLD_MS;
-  checks.push({
+  pushCheck({
     name: 'market_data_freshness',
+    code: 'STALE_QUOTE',
     status: freshOk ? 'pass' : 'block',
     value: `${ageMs} ms`,
     limit: `${MARKET_STALE_THRESHOLD_MS} ms`,
-    reason: freshOk ? undefined : 'Market data is stale; order blocked',
+    reason: freshOk ? undefined : 'Market quote is stale (>15s); order blocked.',
   });
 
   // 6. Instrument status
+  const upperInst = params.order.instrument.trim().toUpperCase();
+  const isOptionFormat = /^(BTC|ETH)-\d{1,2}[A-Z]{3}\d{2}-\d+(?:\.\d+)?-(C|P)$/.test(upperInst);
+  const isSpotFormat = upperInst === 'BTC-USD' || upperInst === 'ETH-USD' || upperInst === 'BTCUSDT' || upperInst === 'ETHUSDT';
   const instActive =
-    (params.order.instrument.startsWith('BTC-') ||
-      params.order.instrument.startsWith('ETH-')) &&
+    (isOptionFormat || isSpotFormat) &&
     (params.order.marketContext?.instrumentActive ?? true);
-  checks.push({
+  pushCheck({
     name: 'instrument_status',
+    code: 'INVALID_INSTRUMENT',
+    field: 'instrument',
     status: instActive ? 'pass' : 'block',
     value: params.order.instrument,
     reason: instActive
       ? undefined
-      : 'Instrument inactive or outside approved BTC/ETH options class',
+      : 'Instrument is inactive or not an approved BTC/ETH option or spot contract.',
   });
 
-  // 7. Price sanity & tick size
-  const tickSize = params.order.marketContext?.tickSize ?? 0.0001;
+  const spot = params.order.marketContext?.spotPrice ?? 53_000;
+
+  // 7. Price sanity, STOP/LIMIT requirement, tick size, and reduce-only
+  const tickSize = params.order.marketContext?.tickSize ?? 0.0005;
   const limitPrice = params.order.limitPrice;
+  const stopPrice = params.order.stopPrice;
   let priceOk = true;
+  let priceCode = 'INVALID_PRICE';
+  let priceField: string = 'limitPrice';
   let priceReason: string | undefined;
+
   if (params.order.orderType === 'LIMIT') {
     if (!limitPrice || limitPrice <= 0) {
       priceOk = false;
-      priceReason = 'Limit order requires positive limit price';
-    } else if (tickSize > 0) {
-      const remainder = Math.abs(
-        Math.round(limitPrice / tickSize) * tickSize - limitPrice
-      );
-      if (remainder > 1e-6 && limitPrice < 5) {
+      priceField = 'limitPrice';
+      priceReason = 'Limit order requires a positive limit price.';
+    } else if (tickSize > 0 && limitPrice < 5) {
+      const remainder = Math.abs(Math.round(limitPrice / tickSize) * tickSize - limitPrice);
+      if (remainder > 1e-6) {
         priceOk = false;
-        priceReason = `Limit price ${limitPrice} does not align to tick size ${tickSize}`;
+        priceField = 'limitPrice';
+        priceReason = `Limit price ${limitPrice} does not align to tick size ${tickSize}.`;
       }
     }
+  } else if (params.order.orderType === 'STOP') {
+    if (!stopPrice || stopPrice <= 0) {
+      priceOk = false;
+      priceField = 'stopPrice';
+      priceReason = 'Stop order requires a positive stop trigger price.';
+    }
   }
-  checks.push({
-    name: 'price_sanity_and_tick_size',
-    status: priceOk ? 'pass' : 'block',
-    value: limitPrice ?? 'MARKET',
-    limit: `tick ${tickSize}`,
-    reason: priceReason,
-  });
 
-  // 8. Quantity & notional limit
-  const unitPriceUsd =
-    params.order.marketContext?.markUsd ??
-    (limitPrice ? (limitPrice < 5 ? limitPrice * (params.order.marketContext?.spotPrice ?? 53_000) : limitPrice) : 2_000);
-  const notionalUsd = Number((unitPriceUsd * params.order.quantity).toFixed(2));
-  const maxNotional = limits?.maxOrderNotionalUsd ?? 50_000;
-  const notionalOk = notionalUsd <= maxNotional;
-  checks.push({
-    name: 'quantity_and_notional_limit',
-    status: notionalOk ? 'pass' : 'block',
-    value: notionalUsd,
-    limit: maxNotional,
-    reason: notionalOk
-      ? undefined
-      : `Order notional $${notionalUsd} exceeds limit $${maxNotional}`,
-  });
-
-  // 9. Position limit
   const existingPos = Array.from(store.positions.values()).find(
     (p) =>
       p.accountId === params.account.accountId &&
       p.instrument === params.order.instrument
   );
+  if (priceOk && params.order.reduceOnly) {
+    const curQty = existingPos?.netQuantity ?? 0;
+    const isReducing =
+      (curQty > 0 && params.order.side === 'SELL' && params.order.quantity <= curQty + 1e-8) ||
+      (curQty < 0 && params.order.side === 'BUY' && params.order.quantity <= Math.abs(curQty) + 1e-8);
+    if (!isReducing) {
+      priceOk = false;
+      priceCode = 'REDUCE_ONLY_VIOLATION';
+      priceField = 'quantity';
+      priceReason =
+        curQty === 0
+          ? 'Reduce-only order requires an open position in the opposite direction.'
+          : `Reduce-only quantity ${params.order.quantity} exceeds open position size ${Math.abs(curQty)}.`;
+    }
+  }
+
+  pushCheck({
+    name: 'price_sanity_and_tick_size',
+    code: priceCode,
+    field: priceField,
+    status: priceOk ? 'pass' : 'block',
+    value:
+      params.order.orderType === 'LIMIT'
+        ? limitPrice ?? 'MISSING'
+        : params.order.orderType === 'STOP'
+          ? stopPrice ?? 'MISSING'
+          : 'MARKET',
+    limit: `tick ${tickSize}`,
+    reason: priceReason,
+  });
+
+  // 8. Quantity & notional limit
+  const normalizedLimitUsd = normalizePriceUsd(limitPrice, spot);
+  const normalizedStopUsd = normalizePriceUsd(stopPrice, spot);
+  const unitPriceUsd =
+    params.order.orderType === 'LIMIT' && normalizedLimitUsd
+      ? normalizedLimitUsd
+      : params.order.orderType === 'STOP' && normalizedStopUsd
+        ? normalizedStopUsd
+        : params.order.marketContext?.markUsd ??
+          normalizePriceUsd(params.order.marketContext?.ask, spot) ??
+          normalizePriceUsd(params.order.marketContext?.bid, spot) ??
+          2_000;
+
+  const notionalUsd = Number((unitPriceUsd * params.order.quantity).toFixed(2));
+  const maxNotional = limits?.maxOrderNotionalUsd ?? 50_000;
+  const notionalOk = notionalUsd <= maxNotional;
+  pushCheck({
+    name: 'quantity_and_notional_limit',
+    code: 'MAX_NOTIONAL_EXCEEDED',
+    field: 'quantity',
+    status: notionalOk ? 'pass' : 'block',
+    value: notionalUsd,
+    limit: maxNotional,
+    reason: notionalOk
+      ? undefined
+      : `Order notional $${notionalUsd.toLocaleString()} exceeds max limit $${maxNotional.toLocaleString()}.`,
+  });
+
+  // 9. Position limit
   const signedDeltaQty =
     params.order.side === 'BUY' ? params.order.quantity : -params.order.quantity;
   const projectedQty = Math.abs((existingPos?.netQuantity ?? 0) + signedDeltaQty);
   const maxPosQty = limits?.maxPositionContracts ?? 15;
   const posOk = projectedQty <= maxPosQty;
-  checks.push({
+  pushCheck({
     name: 'position_limit',
+    code: 'MAX_POSITION_SIZE_EXCEEDED',
+    field: 'quantity',
     status: posOk ? 'pass' : 'block',
     value: projectedQty,
     limit: maxPosQty,
     reason: posOk
       ? undefined
-      : `Projected position ${projectedQty} exceeds ${maxPosQty} contract cap`,
+      : `Projected position ${projectedQty} exceeds ${maxPosQty} contract cap.`,
   });
 
   // 10. Per-symbol exposure
   const projectedExposureUsd = Number((projectedQty * unitPriceUsd).toFixed(2));
   const maxSymbolExposure = limits?.maxSymbolExposureUsd ?? 100_000;
   const exposureOk = projectedExposureUsd <= maxSymbolExposure;
-  checks.push({
+  pushCheck({
     name: 'per_symbol_exposure',
+    code: 'MAX_SYMBOL_EXPOSURE_EXCEEDED',
+    field: 'quantity',
     status: exposureOk ? 'pass' : 'block',
     value: projectedExposureUsd,
     limit: maxSymbolExposure,
     reason: exposureOk
       ? undefined
-      : `Projected symbol exposure $${projectedExposureUsd} exceeds $${maxSymbolExposure}`,
+      : `Projected symbol exposure $${projectedExposureUsd.toLocaleString()} exceeds $${maxSymbolExposure.toLocaleString()}.`,
   });
 
   // 11. Net Delta and Gamma limit
@@ -194,87 +292,124 @@ export function evaluatePreTradeRisk(params: {
   const greeksOk =
     Math.abs(curNetDelta) <= (limits?.maxNetDelta ?? 3.0) &&
     Math.abs(curNetGamma) <= (limits?.maxNetGamma ?? 0.05);
-  checks.push({
+  pushCheck({
     name: 'net_delta_and_gamma_limit',
+    code: 'GREEKS_LIMIT_EXCEEDED',
     status: greeksOk ? 'pass' : 'block',
     value: `Δ=${curNetDelta.toFixed(2)}, Γ=${curNetGamma.toFixed(4)}`,
     limit: `Δ<=${limits?.maxNetDelta ?? 3.0}, Γ<=${limits?.maxNetGamma ?? 0.05}`,
-    reason: greeksOk ? undefined : 'Account Delta or Gamma exposure exceeds limit',
+    reason: greeksOk ? undefined : 'Account Delta or Gamma exposure exceeds limit.',
   });
 
-  // 12. Available balance
-  const estRequiredUsd = params.order.side === 'BUY' ? notionalUsd : notionalUsd * 0.5;
-  const balanceOk = params.account.cashBalanceUsd >= estRequiredUsd;
-  checks.push({
+  // 12. Available buying power
+  const projectedSignedQty = (existingPos?.netQuantity ?? 0) + signedDeltaQty;
+  const projectedShortMargin = computePositionMarginImpact(projectedSignedQty, unitPriceUsd);
+  const currentShortMargin = computePositionMarginImpact(
+    existingPos?.netQuantity ?? 0,
+    existingPos?.markPriceUsd ?? unitPriceUsd
+  );
+  const incrementalShortMargin = Math.max(
+    0,
+    projectedShortMargin.initialMarginUsd - currentShortMargin.initialMarginUsd
+  );
+  const estFees = Number((notionalUsd * 0.0005).toFixed(2));
+  const estRequiredBuyingPower =
+    params.order.reduceOnly
+      ? estFees
+      : params.order.side === 'BUY'
+        ? notionalUsd + estFees
+        : incrementalShortMargin + estFees;
+
+  const availableBuyingPower =
+    params.account.buyingPowerUsd ??
+    Math.max(0, params.account.cashBalanceUsd - (params.account.usedMarginUsd ?? 0));
+  const balanceOk = availableBuyingPower >= estRequiredBuyingPower;
+  pushCheck({
     name: 'available_balance',
+    code: 'INSUFFICIENT_BUYING_POWER',
+    field: 'quantity',
     status: balanceOk ? 'pass' : 'block',
-    value: params.account.cashBalanceUsd,
-    limit: estRequiredUsd,
-    reason: balanceOk ? undefined : 'Insufficient available cash balance',
+    value: availableBuyingPower,
+    limit: Number(estRequiredBuyingPower.toFixed(2)),
+    reason: balanceOk
+      ? undefined
+      : `Order requires $${estRequiredBuyingPower.toFixed(2)} buying power, exceeding available $${availableBuyingPower.toFixed(2)}.`,
   });
 
   // 13. Maintenance margin & strict 50% cash-margin threshold
-  const projectedMargin = params.account.maintenanceMarginUsd + notionalUsd * 0.35;
+  const incrementalMaintMargin = Math.max(
+    0,
+    projectedShortMargin.maintenanceMarginUsd - currentShortMargin.maintenanceMarginUsd
+  );
+  const projectedMaintMargin = params.account.maintenanceMarginUsd + incrementalMaintMargin;
   const cashMarginRatio =
     params.account.cashBalanceUsd > 0
-      ? projectedMargin / params.account.cashBalanceUsd
+      ? projectedMaintMargin / params.account.cashBalanceUsd
       : 1;
   const maxCashMarginRatio = limits?.maxCashMarginRatio ?? 0.5;
   const marginOk = cashMarginRatio <= maxCashMarginRatio;
-  checks.push({
+  const highMarginWarn = marginOk && cashMarginRatio > maxCashMarginRatio * 0.8;
+  pushCheck({
     name: 'maintenance_margin',
-    status: marginOk ? 'pass' : 'block',
+    code: marginOk ? 'HIGH_MARGIN_UTILIZATION' : 'MARGIN_VIOLATION',
+    field: 'quantity',
+    status: !marginOk ? 'block' : highMarginWarn ? 'warn' : 'pass',
     value: `${(cashMarginRatio * 100).toFixed(1)}%`,
     limit: `${(maxCashMarginRatio * 100).toFixed(1)}%`,
-    reason: marginOk
-      ? undefined
-      : `Projected cash-margin ratio ${(cashMarginRatio * 100).toFixed(1)}% breaches strict ${(maxCashMarginRatio * 100).toFixed(0)}% server threshold`,
+    reason: !marginOk
+      ? `Projected cash-margin ratio ${(cashMarginRatio * 100).toFixed(1)}% breaches strict ${(maxCashMarginRatio * 100).toFixed(0)}% server threshold.`
+      : highMarginWarn
+        ? `Projected cash-margin utilization is elevated (${(cashMarginRatio * 100).toFixed(1)}%).`
+        : undefined,
   });
 
   // 14. Maximum drawdown (5% strict server limit)
-  const equity = params.account.cashBalanceUsd + params.account.dailyPnlUsd;
+  const equity = params.account.initialEquityUsd + params.account.dailyPnlUsd;
   const drawdown =
     params.account.peakEquityUsd > 0
       ? Math.max(0, (params.account.peakEquityUsd - equity) / params.account.peakEquityUsd)
       : 0;
   const maxDd = limits?.maxDrawdownPct ?? 0.05;
   const ddOk = drawdown < maxDd;
-  checks.push({
+  pushCheck({
     name: 'maximum_drawdown',
+    code: 'DRAWDOWN_LIMIT_BREACHED',
     status: ddOk ? 'pass' : 'block',
     value: `${(drawdown * 100).toFixed(2)}%`,
     limit: `${(maxDd * 100).toFixed(2)}%`,
     reason: ddOk
       ? undefined
-      : `Drawdown ${(drawdown * 100).toFixed(2)}% breached ${(maxDd * 100).toFixed(1)}% limit`,
+      : `Drawdown ${(drawdown * 100).toFixed(2)}% breached ${(maxDd * 100).toFixed(1)}% limit.`,
   });
 
   // 15. Daily loss limit
   const maxDailyLoss = limits?.maxDailyLossUsd ?? 25_000;
   const dailyLossOk = -params.account.dailyPnlUsd < maxDailyLoss;
-  checks.push({
+  pushCheck({
     name: 'daily_loss_limit',
+    code: 'DAILY_LOSS_LIMIT_BREACHED',
     status: dailyLossOk ? 'pass' : 'block',
     value: params.account.dailyPnlUsd,
     limit: -maxDailyLoss,
-    reason: dailyLossOk ? undefined : 'Daily loss limit breached',
+    reason: dailyLossOk ? undefined : 'Daily loss limit breached.',
   });
 
   // 16. Liquidity & spread limit
-  const bid = params.order.marketContext?.bid;
-  const ask = params.order.marketContext?.ask;
+  const bid = normalizePriceUsd(params.order.marketContext?.bid, spot);
+  const ask = normalizePriceUsd(params.order.marketContext?.ask, spot);
   const spreadBps =
     bid && ask && bid > 0 ? ((ask - bid) / ((ask + bid) / 2)) * 10_000 : 0;
   const maxSpread = limits?.maxSpreadBps ?? 450;
   const spreadOk = spreadBps <= maxSpread;
-  checks.push({
+  pushCheck({
     name: 'liquidity_and_spread_limit',
+    code: 'WIDE_SPREAD_WARNING',
     status: spreadOk ? 'pass' : 'warn',
     value: `${spreadBps.toFixed(1)} bps`,
     limit: `${maxSpread} bps`,
     reason: spreadOk
       ? undefined
-      : `Wide bid/ask spread (${spreadBps.toFixed(1)} bps) exceeds ${maxSpread} bps`,
+      : `Wide bid/ask spread (${spreadBps.toFixed(1)} bps) exceeds ${maxSpread} bps.`,
   });
 
   // 17. Strategy approval
@@ -284,49 +419,65 @@ export function evaluatePreTradeRisk(params: {
     (mode === 'PAPER_TRADING'
       ? strategy!.state === 'PAPER_ENABLED' || strategy!.state === 'LIVE_ENABLED'
       : strategy!.state === 'LIVE_ENABLED');
-  checks.push({
+  pushCheck({
     name: 'strategy_approval',
+    code: 'STRATEGY_NOT_APPROVED',
+    field: 'strategyId',
     status: stratOk ? 'pass' : 'block',
     value: strategy?.state ?? 'NOT_FOUND',
     reason: stratOk
       ? undefined
-      : `Strategy ${params.order.strategyId} state (${strategy?.state ?? 'missing'}) does not permit ${mode}`,
+      : `Strategy ${params.order.strategyId} (${strategy?.state ?? 'missing'}) does not permit ${mode}.`,
   });
 
   // 18. Duplicate-order detection (same instrument/side/qty within 5s without idempotency match)
   const fiveSecAgo = Date.now() - 5000;
+  const reqIdempKey = params.order.idempotencyKey;
+  const reqClientKey = params.order.clientOrderId;
   const dup = Array.from(store.orders.values()).find(
     (o) =>
       o.orgId === params.user.orgId &&
       o.instrument === params.order.instrument &&
       o.side === params.order.side &&
       o.quantity === params.order.quantity &&
-      o.idempotencyKey !== params.order.idempotencyKey &&
+      o.orderType === params.order.orderType &&
+      !(reqIdempKey && o.idempotencyKey === reqIdempKey) &&
+      !(reqClientKey && o.clientOrderId === reqClientKey) &&
       Date.parse(o.createdAt) > fiveSecAgo &&
       o.status !== 'REJECTED' &&
-      o.status !== 'CANCELLED'
+      o.status !== 'CANCELLED' &&
+      o.status !== 'EXPIRED'
   );
-  checks.push({
+  pushCheck({
     name: 'duplicate_order_detection',
+    code: 'DUPLICATE_ORDER',
     status: dup ? 'block' : 'pass',
-    reason: dup ? `Duplicate order detected within 5s (${dup.orderId})` : undefined,
+    reason: dup ? `Duplicate order detected within 5s (${dup.orderId}).` : undefined,
   });
 
-  // 19. Circuit-breaker & reconciliation state
+  // 19. Circuit-breaker, kill-switch & reconciliation state
   const reconOk = params.account.reconciliationStatus === 'SYNCED';
-  const cbOk = mode !== 'HALTED' && reconOk;
-  checks.push({
+  const killActive = Boolean(params.account.killSwitchActive) || params.account.status === 'KILLED';
+  const cbOk = mode !== 'HALTED' && !killActive && reconOk;
+  pushCheck({
     name: 'circuit_breaker_state',
+    code:
+      mode === 'HALTED' || killActive
+        ? 'PAPER_KILL_SWITCH_ACTIVE'
+        : 'RECONCILIATION_REQUIRED',
     status: cbOk ? 'pass' : 'block',
-    value: mode === 'HALTED' ? 'HALTED' : params.account.reconciliationStatus,
+    value:
+      mode === 'HALTED' || killActive
+        ? 'HALTED'
+        : params.account.reconciliationStatus,
     reason: cbOk
       ? undefined
-      : mode === 'HALTED'
-        ? 'Global system is HALTED'
-        : 'Account requires manual reconciliation (RECONCILIATION_REQUIRED)',
+      : mode === 'HALTED' || killActive
+        ? 'Paper-account kill switch or global HALTED mode is active.'
+        : 'Account requires manual reconciliation (RECONCILIATION_REQUIRED).',
   });
 
-  const approved = !checks.some((c) => c.status === 'block');
+  const approved = errors.length === 0;
   const requiresApproval =
     mode === 'CONTROLLED_LIVE_TRADING' &&
     (limits?.requireManualApprovalLive ?? true);
@@ -335,6 +486,8 @@ export function evaluatePreTradeRisk(params: {
     approved,
     checkedAt: new Date().toISOString(),
     checks,
+    errors,
+    warnings,
     requiresApproval,
   };
 }
@@ -350,7 +503,7 @@ export function evaluateAccountCircuitBreakers(
   const limits = store.riskLimits.get(orgId);
   if (!limits) return { tripped: false };
 
-  const equity = account.cashBalanceUsd + account.dailyPnlUsd;
+  const equity = account.initialEquityUsd + account.dailyPnlUsd;
   const drawdown =
     account.peakEquityUsd > 0
       ? Math.max(0, (account.peakEquityUsd - equity) / account.peakEquityUsd)

@@ -83,6 +83,16 @@ export function changeOperatingMode(params: {
   store.operatingMode = params.nextMode;
   store.haltReason = null;
 
+  for (const acct of store.accounts.values()) {
+    if (acct.orgId === params.actor.orgId) {
+      acct.killSwitchActive = false;
+      acct.status =
+        acct.reconciliationStatus === 'RECONCILIATION_REQUIRED'
+          ? 'RECONCILIATION_REQUIRED'
+          : 'ACTIVE';
+    }
+  }
+
   appendAuditEvent({
     orgId: params.actor.orgId,
     actorId: params.actor.userId,
@@ -117,8 +127,19 @@ export function engageGlobalHalt(params: {
 
   const store = getPlatformStore();
   const before = store.operatingMode;
+  const now = new Date().toISOString();
   store.operatingMode = 'HALTED';
   store.haltReason = params.reason;
+
+  for (const acct of store.accounts.values()) {
+    if (acct.orgId === params.actor.orgId) {
+      acct.killSwitchActive = true;
+      acct.killSwitchActivatedAt = now;
+      acct.killSwitchActorId = params.actor.userId;
+      acct.killSwitchReason = params.reason;
+      acct.status = 'KILLED';
+    }
+  }
 
   // Halt all strategies across platform
   for (const strat of store.strategies.values()) {

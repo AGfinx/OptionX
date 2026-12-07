@@ -52,8 +52,9 @@ export type OrderRequest = {
   instrument: string;
   side: 'BUY' | 'SELL';
   quantity: number;
-  orderType: 'LIMIT' | 'MARKET';
+  orderType: 'LIMIT' | 'MARKET' | 'STOP';
   limitPrice?: number;
+  stopPrice?: number;
   timeInForce: 'GTC' | 'IOC' | 'FOK';
   correlationId: string;
   marketContext?: {
@@ -67,12 +68,20 @@ export type OrderRequest = {
 export type OrderAcknowledgement = {
   accepted: boolean;
   exchangeOrderId?: string;
-  status: 'ACKNOWLEDGED' | 'PARTIALLY_FILLED' | 'FILLED' | 'REJECTED' | 'RECONCILIATION_REQUIRED';
+  status:
+    | 'ACKNOWLEDGED'
+    | 'PARTIALLY_FILLED'
+    | 'FILLED'
+    | 'REJECTED'
+    | 'EXPIRED'
+    | 'RECONCILIATION_REQUIRED';
   filledQuantity: number;
   avgFillPriceUsd?: number;
   feeUsd?: number;
+  slippageUsd?: number;
   providerRequestId: string;
   reason?: string;
+  rejectionCode?: string;
   timestamp: string;
 };
 
@@ -92,6 +101,147 @@ export interface ExchangeAdapter {
   cancelOrder(orderId: string): Promise<CancelAcknowledgement>;
   getOpenOrders(): Promise<OrderRecord[]>;
   getPositions(): Promise<PositionRecord[]>;
+}
+
+/**
+ * Deterministic paper slippage, crossing, and fill model:
+ * - Taker fill rules:
+ *     buy fill price  = askUsd + slippagePerUnit
+ *     sell fill price = max(0.01, bidUsd - slippagePerUnit)
+ * - Slippage = refMid * 5 bps * (1 + min(qty / 50, 0.5))
+ * - Maker / taker fees = 3 bps (passive resting limit) / 5 bps (market, crossing limit, or triggered stop)
+ */
+export function evaluatePaperExecutionRule(params: {
+  side: 'BUY' | 'SELL';
+  quantity: number;
+  orderType: 'MARKET' | 'LIMIT' | 'STOP';
+  limitPrice?: number;
+  stopPrice?: number;
+  timeInForce: 'GTC' | 'IOC' | 'FOK';
+  bidUsd: number;
+  askUsd: number;
+  markUsd: number;
+  spotPrice: number;
+  isTriggeredRestingOrder?: boolean;
+}): {
+  executableNow: boolean;
+  expiredImmediately: boolean;
+  rejectedReason?: string;
+  rejectedCode?: string;
+  fillPriceUsd: number;
+  filledQuantity: number;
+  slippagePerUnitUsd: number;
+  totalSlippageUsd: number;
+  feeUsd: number;
+  isPartial: boolean;
+} {
+  const toUsd = (raw?: number) =>
+    raw === undefined ? undefined : raw < 5 ? raw * params.spotPrice : raw;
+
+  const limitUsd = toUsd(params.limitPrice);
+  const stopUsd = toUsd(params.stopPrice);
+
+  const refMid = Math.max(0.01, (params.bidUsd + params.askUsd) / 2 || params.markUsd);
+  const sizeImpactFactor = 1 + Math.min(params.quantity / 50, 0.5);
+  const slippagePerUnitUsd = Number((refMid * 0.0005 * sizeImpactFactor).toFixed(4));
+
+  if (params.timeInForce === 'FOK' && params.quantity > 25) {
+    return {
+      executableNow: false,
+      expiredImmediately: false,
+      rejectedCode: 'FOK_UNFILLABLE',
+      rejectedReason: 'FOK order quantity exceeds simulated top-of-book liquidity cap (25).',
+      fillPriceUsd: 0,
+      filledQuantity: 0,
+      slippagePerUnitUsd,
+      totalSlippageUsd: 0,
+      feeUsd: 0,
+      isPartial: false,
+    };
+  }
+
+  let executableNow = false;
+  if (params.orderType === 'MARKET') {
+    executableNow = true;
+  } else if (params.orderType === 'LIMIT') {
+    const px = limitUsd ?? params.markUsd;
+    executableNow = params.side === 'BUY' ? px >= params.askUsd : px <= params.bidUsd;
+    if (!executableNow && (params.timeInForce === 'IOC' || params.timeInForce === 'FOK')) {
+      return {
+        executableNow: false,
+        expiredImmediately: true,
+        rejectedCode: 'LIMIT_NOT_MARKETABLE',
+        rejectedReason: `Non-marketable ${params.timeInForce} limit order did not cross top of book.`,
+        fillPriceUsd: 0,
+        filledQuantity: 0,
+        slippagePerUnitUsd: 0,
+        totalSlippageUsd: 0,
+        feeUsd: 0,
+        isPartial: false,
+      };
+    }
+  } else if (params.orderType === 'STOP') {
+    const trigger = stopUsd ?? params.markUsd;
+    executableNow =
+      params.side === 'BUY'
+        ? params.askUsd >= trigger || params.markUsd >= trigger
+        : params.bidUsd <= trigger || params.markUsd <= trigger;
+  }
+
+  if (!executableNow) {
+    return {
+      executableNow: false,
+      expiredImmediately: false,
+      fillPriceUsd: limitUsd ?? stopUsd ?? params.markUsd,
+      filledQuantity: 0,
+      slippagePerUnitUsd: 0,
+      totalSlippageUsd: 0,
+      feeUsd: 0,
+      isPartial: false,
+    };
+  }
+
+  const isPartial =
+    !params.isTriggeredRestingOrder &&
+    params.orderType === 'LIMIT' &&
+    params.timeInForce === 'GTC' &&
+    params.quantity > 5;
+
+  const filledQuantity = isPartial
+    ? Number((params.quantity * 0.6).toFixed(4))
+    : params.quantity;
+
+  let fillPriceUsd: number;
+  let actualSlippagePerUnit = slippagePerUnitUsd;
+  let feeBps = 0.0005; // 5 bps taker default
+
+  if (params.isTriggeredRestingOrder && params.orderType === 'LIMIT' && limitUsd !== undefined) {
+    fillPriceUsd = Number(limitUsd.toFixed(2));
+    actualSlippagePerUnit = 0;
+    feeBps = 0.0003; // 3 bps maker fill
+  } else {
+    fillPriceUsd = Number(
+      (params.side === 'BUY'
+        ? params.askUsd + slippagePerUnitUsd
+        : Math.max(0.01, params.bidUsd - slippagePerUnitUsd)
+      ).toFixed(2)
+    );
+  }
+
+  const totalSlippageUsd = Number((actualSlippagePerUnit * filledQuantity).toFixed(2));
+  const rawFee = fillPriceUsd * filledQuantity * feeBps;
+  const feeUsd = filledQuantity > 0 ? Number(Math.max(0.01, rawFee).toFixed(2)) : 0;
+
+  return {
+    executableNow: true,
+    expiredImmediately: false,
+    fillPriceUsd,
+    filledQuantity,
+    slippagePerUnitUsd: actualSlippagePerUnit,
+    totalSlippageUsd,
+    feeUsd,
+    isPartial,
+  };
 }
 
 /**
@@ -130,7 +280,6 @@ export class DeribitPublicReadOnlyAdapter implements ExchangeAdapter {
   }
 
   async *subscribeMarketData(): AsyncIterable<MarketEvent> {
-    // Browser/gateway stream handled by DeribitWsClient
     yield* [];
   }
 
@@ -156,8 +305,8 @@ export class DeribitPublicReadOnlyAdapter implements ExchangeAdapter {
 }
 
 /**
- * Phase 2 Deterministic Paper Trading Adapter.
- * Executes simulated fills using real market prices and explicit simulation rules.
+ * Deterministic Paper Trading Execution Adapter.
+ * Executes simulated fills using real or paper market prices and explicit simulation rules.
  */
 export class PaperTradingExchangeAdapter implements ExchangeAdapter {
   constructor(private readonly orgId: string, private readonly accountId: string) {}
@@ -202,27 +351,55 @@ export class PaperTradingExchangeAdapter implements ExchangeAdapter {
     const refMarkUsd = order.marketContext?.markUsd ?? 1_850;
     const bidUsd =
       order.marketContext?.bid !== undefined
-        ? order.marketContext.bid * spot
+        ? order.marketContext.bid < 5
+          ? order.marketContext.bid * spot
+          : order.marketContext.bid
         : refMarkUsd * 0.992;
     const askUsd =
       order.marketContext?.ask !== undefined
-        ? order.marketContext.ask * spot
+        ? order.marketContext.ask < 5
+          ? order.marketContext.ask * spot
+          : order.marketContext.ask
         : refMarkUsd * 1.008;
 
-    const isMarket = order.orderType === 'MARKET';
-    const limitUsd =
-      order.limitPrice !== undefined
-        ? order.limitPrice < 5
-          ? order.limitPrice * spot
-          : order.limitPrice
-        : refMarkUsd;
+    const evalRes = evaluatePaperExecutionRule({
+      side: order.side,
+      quantity: order.quantity,
+      orderType: order.orderType,
+      limitPrice: order.limitPrice,
+      stopPrice: order.stopPrice,
+      timeInForce: order.timeInForce,
+      bidUsd,
+      askUsd,
+      markUsd: refMarkUsd,
+      spotPrice: spot,
+    });
 
-    const isMarketable =
-      isMarket ||
-      (order.side === 'BUY' ? limitUsd >= askUsd : limitUsd <= bidUsd);
+    if (evalRes.rejectedReason && !evalRes.expiredImmediately) {
+      return {
+        accepted: false,
+        status: 'REJECTED',
+        filledQuantity: 0,
+        providerRequestId,
+        rejectionCode: evalRes.rejectedCode,
+        reason: evalRes.rejectedReason,
+        timestamp: now,
+      };
+    }
 
-    if (!isMarketable) {
-      // Non-marketable passive limit rests as ACKNOWLEDGED
+    if (evalRes.expiredImmediately) {
+      return {
+        accepted: false,
+        status: 'EXPIRED',
+        filledQuantity: 0,
+        providerRequestId,
+        rejectionCode: evalRes.rejectedCode,
+        reason: evalRes.rejectedReason,
+        timestamp: now,
+      };
+    }
+
+    if (!evalRes.executableNow) {
       return {
         accepted: true,
         exchangeOrderId: `PAPER-EX-${crypto.randomUUID().slice(0, 8)}`,
@@ -233,28 +410,14 @@ export class PaperTradingExchangeAdapter implements ExchangeAdapter {
       };
     }
 
-    const fillPriceUsd = Number(
-      (order.side === 'BUY' ? askUsd : bidUsd).toFixed(2)
-    );
-    const feeUsd = Number((fillPriceUsd * order.quantity * 0.0005).toFixed(2));
-
-    // IOC/FOK or MARKET fill immediately; large orders (> 5) simulate deterministic 60% partial fill on LIMIT GTC
-    const isPartial =
-      order.orderType === 'LIMIT' &&
-      order.timeInForce === 'GTC' &&
-      order.quantity > 5;
-
-    const filledQuantity = isPartial
-      ? Number((order.quantity * 0.6).toFixed(4))
-      : order.quantity;
-
     return {
       accepted: true,
       exchangeOrderId: `PAPER-EX-${crypto.randomUUID().slice(0, 8)}`,
-      status: isPartial ? 'PARTIALLY_FILLED' : 'FILLED',
-      filledQuantity,
-      avgFillPriceUsd: fillPriceUsd,
-      feeUsd,
+      status: evalRes.isPartial ? 'PARTIALLY_FILLED' : 'FILLED',
+      filledQuantity: evalRes.filledQuantity,
+      avgFillPriceUsd: evalRes.fillPriceUsd,
+      feeUsd: evalRes.feeUsd,
+      slippageUsd: evalRes.totalSlippageUsd,
       providerRequestId,
       timestamp: now,
     };
@@ -292,8 +455,7 @@ export class PaperTradingExchangeAdapter implements ExchangeAdapter {
 
 /**
  * Phase 3 Controlled Live Adapter (Deribit single-venue, BTC/ETH options only).
- * Disabled unless FEATURE_CONTROLLED_LIVE_TRADING=true, org+user allowlisted, and KMS credentials exist.
- * Handles acknowledgement timeouts by returning RECONCILIATION_REQUIRED instead of losing order state.
+ * Disabled in paper-only deployments unless FEATURE_CONTROLLED_LIVE_TRADING=true and KMS keys exist.
  */
 export class ControlledLiveDeribitAdapter implements ExchangeAdapter {
   constructor(private readonly orgId: string) {}
@@ -311,7 +473,6 @@ export class ControlledLiveDeribitAdapter implements ExchangeAdapter {
     if (!creds) {
       throw new Error('LIVE_CREDENTIALS_UNAVAILABLE: Server KMS has no active Deribit key for organization');
     }
-    // Live private REST integration point; returns explicit error if no live key is provisioned
     throw new Error('CONTROLLED_LIVE_RPC_STUB: Configure Deribit private WS/REST endpoint with KMS key');
   }
 
@@ -353,8 +514,6 @@ export class ControlledLiveDeribitAdapter implements ExchangeAdapter {
       };
     }
 
-    // Never transmit live exchange orders without explicit external venue transport;
-    // return RECONCILIATION_REQUIRED if transport is unconfigured or times out.
     return {
       accepted: false,
       status: 'RECONCILIATION_REQUIRED',

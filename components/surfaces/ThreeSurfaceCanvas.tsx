@@ -24,17 +24,24 @@ export default function ThreeSurfaceCanvas({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const surfaceGroupRef = useRef<THREE.Group | null>(null);
+  const highlightMeshRef = useRef<THREE.Mesh | null>(null);
+  const renderFramesRef = useRef<((frames?: number) => void) | null>(null);
 
   useEffect(() => {
     if (cameraRef.current && controlsRef.current) {
       cameraRef.current.position.set(2.3, 1.85, 2.55);
       controlsRef.current.target.set(0, 0.25, 0);
       controlsRef.current.update();
+      renderFramesRef.current?.(30);
     }
   }, [resetNonce]);
 
+  // Initialize WebGL context, scene, camera, and OrbitControls ONCE on mount
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -53,9 +60,11 @@ export default function ThreeSurfaceCanvas({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     el.innerHTML = '';
     el.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#0B0E14');
+    sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 50);
     camera.position.set(2.3, 1.85, 2.55);
@@ -75,6 +84,88 @@ export default function ThreeSurfaceCanvas({
     const dirLight = new THREE.DirectionalLight(0x00e5ff, 0.7);
     dirLight.position.set(2, 4, 2);
     scene.add(dirLight);
+
+    const surfaceGroup = new THREE.Group();
+    scene.add(surfaceGroup);
+    surfaceGroupRef.current = surfaceGroup;
+
+    const highlightMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.05, 14, 14),
+      new THREE.MeshBasicMaterial({ color: 0x00e5ff })
+    );
+    highlightMesh.visible = false;
+    scene.add(highlightMesh);
+    highlightMeshRef.current = highlightMesh;
+
+    let animId = 0;
+    let remainingFrames = 20;
+
+    const tick = () => {
+      animId = 0;
+      controls.update();
+      renderer.render(scene, camera);
+      if (remainingFrames > 0) {
+        remainingFrames -= 1;
+        animId = requestAnimationFrame(tick);
+      }
+    };
+
+    const scheduleFrames = (frames = 25) => {
+      remainingFrames = Math.max(remainingFrames, frames);
+      if (!animId) {
+        animId = requestAnimationFrame(tick);
+      }
+    };
+    renderFramesRef.current = scheduleFrames;
+
+    const onControlsChange = () => {
+      scheduleFrames(15);
+    };
+    controls.addEventListener('change', onControlsChange);
+    scheduleFrames(10);
+
+    const handleResize = () => {
+      if (!el) return;
+      const w = Math.max(el.clientWidth, 320);
+      camera.aspect = w / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, height);
+      scheduleFrames(2);
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('change', onControlsChange);
+      if (animId) cancelAnimationFrame(animId);
+      renderFramesRef.current = null;
+      surfaceGroupRef.current = null;
+      highlightMeshRef.current = null;
+      sceneRef.current = null;
+      cameraRef.current = null;
+      controlsRef.current = null;
+      rendererRef.current = null;
+      controls.dispose();
+      highlightMesh.geometry.dispose();
+      (highlightMesh.material as THREE.Material).dispose();
+      renderer.dispose();
+    };
+  }, []);
+
+  // Rebuild surface geometry only when grid or config changes (keeps camera & WebGL context intact)
+  useEffect(() => {
+    const group = surfaceGroupRef.current;
+    if (!group) return;
+
+    while (group.children.length > 0) {
+      const child = group.children.pop()!;
+      group.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const m of mats) m.dispose();
+      }
+    }
 
     const { nx, ny, kAxis, tAxis, sigmaFlat, classFlat, observedPoints } = grid;
     const vertCount = nx * ny;
@@ -100,6 +191,11 @@ export default function ThreeSurfaceCanvas({
     }
     const sigSpan = Math.max(maxSig - minSig, 0.05);
 
+    const colObserved = new THREE.Color('#00E5FF');
+    const colInterp = new THREE.Color('#138DA3');
+    const colExtrap = new THREE.Color('#B27B16');
+    const colMissing = new THREE.Color('#1C222B');
+
     for (let j = 0; j < ny; j++) {
       const tVal = tAxis[j] ?? config.tMin;
       const zCoord = ((tVal - config.tMin) / tSpan - 0.5) * 2.0;
@@ -118,15 +214,14 @@ export default function ThreeSurfaceCanvas({
         positions[idx * 3 + 1] = yCoord;
         positions[idx * 3 + 2] = zCoord;
 
-        // Visual distinction: OBSERVED=bright cyan, INTERPOLATED=teal, EXTRAPOLATED=amber
         const col =
           cls === 1
-            ? new THREE.Color('#00E5FF')
+            ? colObserved
             : cls === 2
-              ? new THREE.Color('#138DA3')
+              ? colInterp
               : cls === 3
-                ? new THREE.Color('#B27B16')
-                : new THREE.Color('#1C222B');
+                ? colExtrap
+                : colMissing;
         colors[idx * 3] = col.r;
         colors[idx * 3 + 1] = col.g;
         colors[idx * 3 + 2] = col.b;
@@ -162,7 +257,7 @@ export default function ThreeSurfaceCanvas({
       opacity: config.opacity,
       shininess: 30,
     });
-    scene.add(new THREE.Mesh(geometry, surfaceMat));
+    group.add(new THREE.Mesh(geometry, surfaceMat));
 
     if (config.wireframe && indices.length > 0) {
       const wireMat = new THREE.MeshBasicMaterial({
@@ -171,7 +266,7 @@ export default function ThreeSurfaceCanvas({
         transparent: true,
         opacity: 0.22,
       });
-      scene.add(new THREE.Mesh(geometry, wireMat));
+      group.add(new THREE.Mesh(geometry, wireMat));
     }
 
     // Real Deribit Observed Markers
@@ -194,55 +289,53 @@ export default function ThreeSurfaceCanvas({
 
         const marker = new THREE.Mesh(sphereGeo, markerMat);
         marker.position.set(x, y + 0.015, z);
-        scene.add(marker);
+        group.add(marker);
       }
     }
 
-    // Selected Option Highlight
+    renderFramesRef.current?.(4);
+  }, [grid, config]);
+
+  // Update selected contract highlight position cleanly without tearing down WebGL or surface geometry
+  useEffect(() => {
+    const highlightMesh = highlightMeshRef.current;
+    if (!highlightMesh) return;
+
     if (
       selectedOption &&
       selectedOption.underlying === config.underlyingFilter &&
       selectedOption.logMoneyness !== undefined &&
       selectedOption.impliedVolatility !== undefined
     ) {
+      const kSpan = Math.max(config.kMax - config.kMin, 0.01);
+      const tSpan = Math.max(config.tMax - config.tMin, 0.01);
+      let minSig = Infinity;
+      let maxSig = -Infinity;
+      for (let i = 0; i < grid.sigmaFlat.length; i++) {
+        const s = grid.sigmaFlat[i];
+        if (s !== undefined && Number.isFinite(s)) {
+          if (s < minSig) minSig = s;
+          if (s > maxSig) maxSig = s;
+        }
+      }
+      if (!Number.isFinite(minSig)) {
+        minSig = 0.3;
+        maxSig = 1.0;
+      }
+      const sigSpan = Math.max(maxSig - minSig, 0.05);
+
       const x = ((selectedOption.logMoneyness - config.kMin) / kSpan - 0.5) * 2.2;
       const z = ((selectedOption.maturityYears - config.tMin) / tSpan - 0.5) * 2.0;
       const normSig = (selectedOption.impliedVolatility - minSig) / sigSpan;
       const y = -0.25 + normSig * 1.15;
 
-      const selectedMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.05, 14, 14),
-        new THREE.MeshBasicMaterial({ color: 0x00e5ff })
-      );
-      selectedMesh.position.set(x, y + 0.03, z);
-      scene.add(selectedMesh);
+      highlightMesh.position.set(x, y + 0.03, z);
+      highlightMesh.visible = true;
+    } else {
+      highlightMesh.visible = false;
     }
 
-    let animId = 0;
-    const renderLoop = () => {
-      animId = requestAnimationFrame(renderLoop);
-      controls.update();
-      renderer.render(scene, camera);
-    };
-    renderLoop();
-
-    const handleResize = () => {
-      if (!el) return;
-      const w = Math.max(el.clientWidth, 320);
-      camera.aspect = w / height;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, height);
-    };
-    window.addEventListener('resize', handleResize);
-
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      cancelAnimationFrame(animId);
-      controls.dispose();
-      geometry.dispose();
-      surfaceMat.dispose();
-      renderer.dispose();
-    };
+    renderFramesRef.current?.(2);
   }, [grid, config, selectedOption]);
 
   if (webglFailed) {

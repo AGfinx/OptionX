@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
 
 export const NAV_ITEMS = [
   { href: '/', label: 'Dashboard', short: 'Cockpit', key: '1', icon: LayoutDashboard },
@@ -29,6 +30,7 @@ export function SidebarNav() {
   const collapsed = useCockpitStore((s) => s.sidebarCollapsed);
   const setCollapsed = useCockpitStore((s) => s.setSidebarCollapsed);
   const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
 
   return (
     <aside
@@ -99,7 +101,13 @@ export function SidebarNav() {
             {selectedSymbol || 'Discovering...'}
           </div>
           <div className="text-[10px] text-[var(--text-muted)]">
-            Read-Only Public Data · No Execution
+            {operatingMode === 'PAPER_TRADING'
+              ? 'Paper Trading (Simulated Only)'
+              : operatingMode === 'CONTROLLED_LIVE_TRADING'
+                ? 'Controlled Live (Restricted)'
+                : operatingMode === 'HALTED'
+                  ? 'System Halted'
+                  : 'Read-Only Public Data · No Execution'}
           </div>
         </div>
       )}

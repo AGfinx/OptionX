@@ -22,7 +22,34 @@ export function DiagnosticsView() {
   const auditChainValid = usePlatformStore((s) => s.auditChainValid);
   const featureFlags = usePlatformStore((s) => s.featureFlags);
   const operatingMode = usePlatformStore((s) => s.operatingMode);
+  const account = usePlatformStore((s) => s.account);
   const authenticated = usePlatformStore((s) => s.authenticated);
+
+  const displayStages = React.useMemo(() => {
+    if (operatingMode !== 'PAPER_TRADING' || !account) return pipelineStages;
+    return pipelineStages.map((st) => {
+      if (st.stage === 5) {
+        return {
+          ...st,
+          detail: 'Simulated PaperTradingExchangeAdapter active · 19 risk checks enforced',
+          status: account.killSwitchActive ? ('HALTED' as const) : ('LIVE' as const),
+          timestamp: account.lastSnapshotAt,
+        };
+      }
+      if (st.stage === 6) {
+        return {
+          ...st,
+          detail: `Paper Equity $${(account.netLiquidationValueUsd ?? account.cashBalanceUsd).toLocaleString()} · Margin $${account.maintenanceMarginUsd.toLocaleString()}`,
+          status:
+            account.reconciliationStatus === 'RECONCILIATION_REQUIRED'
+              ? ('DEGRADED' as const)
+              : ('LIVE' as const),
+          timestamp: account.lastSnapshotAt,
+        };
+      }
+      return st;
+    });
+  }, [pipelineStages, operatingMode, account]);
 
   const panelOrder = layout.panelOrder.diagnostics;
   const anyCollapsed = panelOrder.some((id) => layout.collapsedPanels[id]);
@@ -134,7 +161,7 @@ export function DiagnosticsView() {
             defaultWide
           >
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-              {pipelineStages.map((stage) => (
+              {displayStages.map((stage) => (
                 <div
                   key={stage.stage}
                   className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-1.5 text-xs"
@@ -231,7 +258,8 @@ export function DiagnosticsView() {
             headerRight={
               authenticated && (
                 <a
-                  href="/api/audit?export=json"
+                  href="/api/paper/audit-events"
+                  download="optionx-paper-audit.json"
                   className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-0.5 text-[10px] text-[var(--cyan-hyperiv)] hover:border-[var(--cyan-hyperiv)]"
                 >
                   <Download className="h-3 w-3" aria-hidden="true" />

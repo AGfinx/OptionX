@@ -105,6 +105,11 @@ export class BinanceWsClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTradeTs = new Map<string, number>();
+  private lastQuoteEmitMs = new Map<string, number>();
+  private lastTradeEmitMs = new Map<string, number>();
+
+  private static readonly QUOTE_THROTTLE_MS = 400;
+  private static readonly TRADE_THROTTLE_MS = 750;
 
   constructor(private readonly callbacks: BinanceCallbacks) {}
 
@@ -171,6 +176,9 @@ export class BinanceWsClient {
           if (!Number.isFinite(bid) || !Number.isFinite(ask)) return;
           const mid = (bid + ask) / 2;
           const underlying = parsed.data.s.startsWith('BTC') ? 'BTC' : 'ETH';
+          const prevEmitMs = this.lastQuoteEmitMs.get(underlying) ?? 0;
+          if (nowMs - prevEmitMs < BinanceWsClient.QUOTE_THROTTLE_MS) return;
+          this.lastQuoteEmitMs.set(underlying, nowMs);
 
           this.callbacks.onQuote(
             {
@@ -214,34 +222,42 @@ export class BinanceWsClient {
           const underlying = t.s.startsWith('BTC') ? 'BTC' : 'ETH';
           const emittedIso = new Date(t.T).toISOString();
 
-          this.callbacks.onQuote(
-            {
-              source: 'binance',
-              symbol: t.s,
-              underlying,
-              price,
-              timestamp: emittedIso,
-              freshness: {
+          const prevQuoteMs = this.lastQuoteEmitMs.get(underlying) ?? 0;
+          if (nowMs - prevQuoteMs >= BinanceWsClient.QUOTE_THROTTLE_MS) {
+            this.lastQuoteEmitMs.set(underlying, nowMs);
+            this.callbacks.onQuote(
+              {
                 source: 'binance',
-                receivedAt,
-                emittedAt: emittedIso,
-                ageMs,
-                staleAfterMs: BINANCE_STALE_AFTER_MS,
-                state: 'connected',
+                symbol: t.s,
+                underlying,
+                price,
+                timestamp: emittedIso,
+                freshness: {
+                  source: 'binance',
+                  receivedAt,
+                  emittedAt: emittedIso,
+                  ageMs,
+                  staleAfterMs: BINANCE_STALE_AFTER_MS,
+                  state: 'connected',
+                },
               },
-            },
-            ageMs
-          );
+              ageMs
+            );
+          }
 
-          this.callbacks.onTrade({
-            id: `BN-${t.t}`,
-            source: 'binance',
-            instrumentName: t.s,
-            price,
-            amount,
-            direction: t.m ? 'sell' : 'buy',
-            timestamp: emittedIso,
-          });
+          const prevTradeEmitMs = this.lastTradeEmitMs.get(underlying) ?? 0;
+          if (nowMs - prevTradeEmitMs >= BinanceWsClient.TRADE_THROTTLE_MS) {
+            this.lastTradeEmitMs.set(underlying, nowMs);
+            this.callbacks.onTrade({
+              id: `BN-${t.t}`,
+              source: 'binance',
+              instrumentName: t.s,
+              price,
+              amount,
+              direction: t.m ? 'sell' : 'buy',
+              timestamp: emittedIso,
+            });
+          }
         }
       };
 

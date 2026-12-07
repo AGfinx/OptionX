@@ -293,6 +293,8 @@ export type CockpitStore = {
   // Core selection & read-only state
   selectedSymbol: string;
   symbolSearchQuery: string;
+  favoriteSymbols: string[];
+  recentSymbols: string[];
   roadmapPhase: RoadmapPhaseId;
   dataViewState: DataViewState;
   sidebarCollapsed: boolean;
@@ -345,6 +347,7 @@ export type CockpitStore = {
 
   // Actions
   selectSymbol: (symbol: string) => void;
+  toggleFavoriteSymbol: (symbol: string) => void;
   setSymbolSearchQuery: (q: string) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setDataViewState: (state: DataViewState) => void;
@@ -358,6 +361,14 @@ export type CockpitStore = {
     updater: (prev: LiveOptionQuote) => LiveOptionQuote,
     receiveLatencyMs: number
   ) => void;
+  ingestDeribitTickerBatch: (
+    updates: Array<{
+      instrumentName: string;
+      updater: (prev: LiveOptionQuote) => LiveOptionQuote;
+      receiveLatencyMs: number;
+    }>
+  ) => void;
+  touchProviderHeartbeat: (source: DataSourceName) => void;
   ingestUnderlyingQuote: (
     quote: LiveUnderlyingQuote,
     receiveLatencyMs?: number
@@ -547,6 +558,8 @@ export function getResearchMetricsSummary(state: {
 export const useCockpitStore = create<CockpitStore>((set, get) => ({
   selectedSymbol: '',
   symbolSearchQuery: '',
+  favoriteSymbols: [],
+  recentSymbols: [],
   roadmapPhase: 'PHASE_4',
   dataViewState: 'loading',
   sidebarCollapsed: false,
@@ -612,7 +625,27 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
   searchFocusNonce: 0,
   layout: createDefaultLayout('executive_risk'),
 
-  selectSymbol: (symbol) => set({ selectedSymbol: symbol, orderBook: null }),
+  selectSymbol: (symbol) =>
+    set((state) => {
+      const nextRecent = symbol
+        ? [symbol, ...state.recentSymbols.filter((s) => s !== symbol)].slice(0, 10)
+        : state.recentSymbols;
+      return {
+        selectedSymbol: symbol,
+        recentSymbols: nextRecent,
+        orderBook: null,
+      };
+    }),
+  toggleFavoriteSymbol: (symbol) =>
+    set((state) => {
+      if (!symbol) return state;
+      const exists = state.favoriteSymbols.includes(symbol);
+      return {
+        favoriteSymbols: exists
+          ? state.favoriteSymbols.filter((s) => s !== symbol)
+          : [symbol, ...state.favoriteSymbols].slice(0, 20),
+      };
+    }),
   setSymbolSearchQuery: (q) => set({ symbolSearchQuery: q }),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   setDataViewState: (dataViewState) => set({ dataViewState }),
@@ -732,41 +765,67 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
   },
 
   ingestDeribitTickerUpdate: (instrumentName, updater, receiveLatencyMs) => {
+    get().ingestDeribitTickerBatch([{ instrumentName, updater, receiveLatencyMs }]);
+  },
+
+  ingestDeribitTickerBatch: (updates) => {
+    if (updates.length === 0) return;
     const state = get();
     if (state.isHalted) return;
     const nowIso = new Date().toISOString();
 
-    let updatedOpt: LiveOptionQuote | undefined;
-    const nextOptions = state.options.map((opt) => {
-      if (opt.instrumentName !== instrumentName) return opt;
-      updatedOpt = updater(opt);
-      return updatedOpt;
-    });
-    if (!updatedOpt) return;
+    let nextOptions: LiveOptionQuote[] | null = null;
+    const indexByInstrument = new Map<string, number>();
+    for (let i = 0; i < state.options.length; i++) {
+      indexByInstrument.set(state.options[i]!.instrumentName, i);
+    }
 
-    const rvVal = state.rvEstimates[updatedOpt.underlying]?.rv ?? null;
-    const spread =
-      updatedOpt.impliedVolatility !== undefined && rvVal !== null
-        ? updatedOpt.impliedVolatility - rvVal
-        : null;
-    const pt: OptionObservationPoint = {
-      timestampMs: Date.parse(updatedOpt.timestamp) || Date.now(),
-      instrumentName: updatedOpt.instrumentName,
-      markUsd: updatedOpt.markUsd,
-      bidUsd: updatedOpt.bidUsd,
-      askUsd: updatedOpt.askUsd,
-      mark: updatedOpt.mark,
-      bid: updatedOpt.bid,
-      ask: updatedOpt.ask,
-      iv: updatedOpt.impliedVolatility,
-      rv: rvVal,
-      ivRvSpread: spread,
-    };
-    const prevList = state.optionHistory[instrumentName] ?? [];
-    const nextHistory = {
-      ...state.optionHistory,
-      [instrumentName]: [...prevList, pt].slice(-300),
-    };
+    let nextHistory: Record<string, OptionObservationPoint[]> | null = null;
+    let latestLatency = state.providerHealth.deribit.receiveLatencyMs;
+    let appliedCount = 0;
+
+    for (const item of updates) {
+      const idx = indexByInstrument.get(item.instrumentName);
+      if (idx === undefined) continue;
+      if (!nextOptions) nextOptions = state.options.slice();
+      const prevOpt = nextOptions[idx]!;
+      const updatedOpt = item.updater(prevOpt);
+      nextOptions[idx] = updatedOpt;
+      latestLatency = item.receiveLatencyMs;
+      appliedCount += 1;
+
+      const valuesChanged =
+        prevOpt.markUsd !== updatedOpt.markUsd ||
+        prevOpt.bidUsd !== updatedOpt.bidUsd ||
+        prevOpt.askUsd !== updatedOpt.askUsd ||
+        prevOpt.impliedVolatility !== updatedOpt.impliedVolatility;
+
+      if (valuesChanged || item.instrumentName === state.selectedSymbol) {
+        if (!nextHistory) nextHistory = { ...state.optionHistory };
+        const rvVal = state.rvEstimates[updatedOpt.underlying]?.rv ?? null;
+        const spread =
+          updatedOpt.impliedVolatility !== undefined && rvVal !== null
+            ? updatedOpt.impliedVolatility - rvVal
+            : null;
+        const pt: OptionObservationPoint = {
+          timestampMs: Date.parse(updatedOpt.timestamp) || Date.now(),
+          instrumentName: updatedOpt.instrumentName,
+          markUsd: updatedOpt.markUsd,
+          bidUsd: updatedOpt.bidUsd,
+          askUsd: updatedOpt.askUsd,
+          mark: updatedOpt.mark,
+          bid: updatedOpt.bid,
+          ask: updatedOpt.ask,
+          iv: updatedOpt.impliedVolatility,
+          rv: rvVal,
+          ivRvSpread: spread,
+        };
+        const prevList = nextHistory[item.instrumentName] ?? [];
+        nextHistory[item.instrumentName] = [...prevList, pt].slice(-300);
+      }
+    }
+
+    if (!nextOptions || appliedCount === 0) return;
 
     const nextHealth = {
       ...state.providerHealth,
@@ -776,17 +835,37 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
         lastReceivedAt: nowIso,
         lastEmittedAt: nowIso,
         ageMs: 0,
-        receiveLatencyMs,
-        messageCount: state.providerHealth.deribit.messageCount + 1,
+        receiveLatencyMs: latestLatency,
+        messageCount: state.providerHealth.deribit.messageCount + appliedCount,
         lastError: null,
       },
     };
 
     set({
       options: nextOptions,
-      optionHistory: nextHistory,
+      ...(nextHistory ? { optionHistory: nextHistory } : {}),
       providerHealth: nextHealth,
       dataViewState: 'ready',
+    });
+  },
+
+  touchProviderHeartbeat: (source) => {
+    const state = get();
+    if (state.isHalted) return;
+    const nowIso = new Date().toISOString();
+    const prev = state.providerHealth[source];
+    if (prev.state === 'connected' && prev.ageMs !== null && prev.ageMs < 5_000) return;
+    set({
+      providerHealth: {
+        ...state.providerHealth,
+        [source]: {
+          ...prev,
+          state: 'connected',
+          lastReceivedAt: nowIso,
+          ageMs: 0,
+          lastError: null,
+        },
+      },
     });
   },
 
@@ -824,29 +903,36 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
       },
     };
 
-    const nextBars = { ...state.bars };
+    let nextBars = state.bars;
     // Only update the latest real existing kline close/high/low from Binance spot trades; never invent a new OHLC bar from a single ticker
     if (
       quote.source === 'binance' &&
       quote.price !== undefined &&
       quote.price > 0
     ) {
-      const list = nextBars[quote.underlying];
+      const list = state.bars[quote.underlying];
       const last = list[list.length - 1];
-      if (last && Date.now() <= last.closeTimeMs + 60_000) {
+      if (
+        last &&
+        Date.now() <= last.closeTimeMs + 60_000 &&
+        last.closePrice !== quote.price
+      ) {
         const updatedLast: UnderlyingBar = {
           ...last,
           closePrice: quote.price,
           highPrice: Math.max(last.highPrice, quote.price),
           lowPrice: Math.min(last.lowPrice, quote.price),
         };
-        nextBars[quote.underlying] = [...list.slice(0, -1), updatedLast];
+        nextBars = {
+          ...state.bars,
+          [quote.underlying]: [...list.slice(0, -1), updatedLast],
+        };
       }
     }
 
     set({
       underlyings: nextUnderlyings,
-      bars: nextBars,
+      ...(nextBars !== state.bars ? { bars: nextBars } : {}),
       providerHealth: nextHealth,
     });
   },
@@ -882,12 +968,26 @@ export const useCockpitStore = create<CockpitStore>((set, get) => ({
   ingestPublicTrades: (trades, replace = false) => {
     const state = get();
     if (state.isHalted || trades.length === 0) return;
-    const merged = replace
-      ? trades
-      : [...trades, ...state.publicTrades].filter(
-          (item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx
-        );
-    set({ publicTrades: merged.slice(0, 40) });
+    if (replace) {
+      set({ publicTrades: trades.slice(0, 40) });
+      return;
+    }
+    const seen = new Set<string>();
+    const deduped: PublicTradeRecord[] = [];
+    for (const item of trades) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        deduped.push(item);
+      }
+    }
+    for (const item of state.publicTrades) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        deduped.push(item);
+        if (deduped.length >= 40) break;
+      }
+    }
+    set({ publicTrades: deduped });
   },
 
   updateProviderStatus: (source, connState, error) => {

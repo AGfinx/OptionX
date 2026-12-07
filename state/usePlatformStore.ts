@@ -6,6 +6,7 @@ import type {
   AuditEventRecord,
   FillRecord,
   OperatingMode,
+  OrderPreviewResponse,
   OrderRecord,
   OrganizationRecord,
   PlatformFeatureFlags,
@@ -28,6 +29,45 @@ export type ClientSession = {
   expiresAt: string;
 };
 
+export type OrderSubmitPayload = {
+  idempotencyKey: string;
+  clientOrderId?: string;
+  strategyId: string;
+  strategyTag?: string;
+  instrument: string;
+  side: 'BUY' | 'SELL';
+  quantity: number;
+  orderType: 'LIMIT' | 'MARKET' | 'STOP';
+  limitPrice?: number;
+  stopPrice?: number;
+  timeInForce: 'GTC' | 'IOC' | 'FOK';
+  reduceOnly?: boolean;
+  marketContext?: {
+    bid?: number;
+    ask?: number;
+    markUsd?: number;
+    spotPrice?: number;
+    tickSize?: number;
+    dataAgeMs?: number;
+    exchangeConnected?: boolean;
+    instrumentActive?: boolean;
+    delta?: number;
+    gamma?: number;
+    theta?: number;
+    vega?: number;
+  };
+};
+
+export type OrderTicketPrefill = {
+  instrument?: string;
+  side?: 'BUY' | 'SELL';
+  quantity?: number;
+  orderType?: 'MARKET' | 'LIMIT' | 'STOP';
+  reduceOnly?: boolean;
+  strategyTag?: string;
+  nonce: number;
+};
+
 type PlatformStore = {
   authenticated: boolean;
   session: ClientSession | null;
@@ -46,15 +86,18 @@ type PlatformStore = {
   strategies: StrategyRecord[];
   serverAuditEvents: AuditEventRecord[];
   auditChainValid: boolean | null;
+  lastBackendSyncAt: string | null;
 
   authModalOpen: boolean;
   lastApiError: string | null;
+  orderPrefill: OrderTicketPrefill | null;
 
   setAuthModalOpen: (open: boolean) => void;
   clearApiError: () => void;
+  setOrderPrefill: (prefill: Omit<OrderTicketPrefill, 'nonce'> | null) => void;
 
   refreshSessionAndMode: () => Promise<void>;
-  refreshWorkspaceBackend: () => Promise<void>;
+  refreshWorkspaceBackend: (options?: { evaluateOpen?: boolean }) => Promise<void>;
   applyModeSnapshot: (snap: {
     operatingMode: OperatingMode;
     modeLabel: string;
@@ -71,27 +114,27 @@ type PlatformStore = {
     options?: { enableControlledLiveFlag?: boolean; reason?: string }
   ) => Promise<boolean>;
   haltSystemServer: (reason: string) => Promise<boolean>;
-  submitOrderToBackend: (payload: {
-    idempotencyKey: string;
-    strategyId: string;
-    instrument: string;
-    side: 'BUY' | 'SELL';
-    quantity: number;
-    orderType: 'LIMIT' | 'MARKET';
-    limitPrice?: number;
-    timeInForce: 'GTC' | 'IOC' | 'FOK';
-    marketContext?: {
-      bid?: number;
-      ask?: number;
-      markUsd?: number;
-      spotPrice?: number;
-      dataAgeMs?: number;
-      exchangeConnected?: boolean;
-      instrumentActive?: boolean;
-    };
-  }) => Promise<{ order?: OrderRecord; error?: string }>;
+
+  previewOrderToBackend: (
+    payload: OrderSubmitPayload
+  ) => Promise<{ preview?: OrderPreviewResponse; error?: string }>;
+  submitOrderToBackend: (
+    payload: OrderSubmitPayload
+  ) => Promise<{ order?: OrderRecord; error?: string; code?: string }>;
   approveOrder: (orderId: string, approve: boolean, reason?: string) => Promise<void>;
   cancelOrder: (orderId: string) => Promise<void>;
+  closePaperPosition: (
+    instrument: string
+  ) => Promise<{ order?: OrderRecord; error?: string }>;
+  flattenPaperAccount: (reason?: string) => Promise<{
+    verifiedFlat: boolean;
+    cancelledOrderIds: string[];
+    closingOrderIds: string[];
+    failures: Array<{ target: string; error: string }>;
+    durationMs: number;
+    error?: string;
+  }>;
+  resetPaperAccount: (startingCashUsd?: number) => Promise<{ ok: boolean; error?: string }>;
   updateStrategyState: (strategyId: string, nextState: StrategyState) => Promise<void>;
   runReconciliation: (accountId: string) => Promise<void>;
   resolveReconciliation: (reportId: string, note: string) => Promise<void>;
@@ -119,12 +162,18 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
   strategies: [],
   serverAuditEvents: [],
   auditChainValid: null,
+  lastBackendSyncAt: null,
 
   authModalOpen: false,
   lastApiError: null,
+  orderPrefill: null,
 
   setAuthModalOpen: (open) => set({ authModalOpen: open, lastApiError: null }),
   clearApiError: () => set({ lastApiError: null }),
+  setOrderPrefill: (prefill) =>
+    set({
+      orderPrefill: prefill ? { ...prefill, nonce: Date.now() } : null,
+    }),
 
   applyModeSnapshot: (snap) =>
     set({
@@ -174,10 +223,15 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
     }
   },
 
-  refreshWorkspaceBackend: async () => {
+  refreshWorkspaceBackend: async (options) => {
     try {
+      const mode = get().operatingMode;
+      const ordUrl =
+        mode === 'PAPER_TRADING' && options?.evaluateOpen
+          ? '/api/paper/orders?evaluateOpen=1'
+          : '/api/orders';
       const [ordRes, portRes, stratRes] = await Promise.all([
-        fetch('/api/orders', { cache: 'no-store' }),
+        fetch(ordUrl, { cache: 'no-store' }),
         fetch('/api/portfolio', { cache: 'no-store' }),
         fetch('/api/strategies', { cache: 'no-store' }),
       ]);
@@ -206,7 +260,14 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
         set({ strategies: sj.strategies ?? [] });
       }
 
-      const audRes = await fetch('/api/audit', { cache: 'no-store' });
+      const role = get().session?.role;
+      const auditUrl =
+        role === 'RISK_MANAGER' ||
+        role === 'OPERATIONS_ADMIN' ||
+        role === 'PLATFORM_ADMIN'
+          ? '/api/audit'
+          : '/api/paper/audit-events';
+      const audRes = await fetch(auditUrl, { cache: 'no-store' });
       if (audRes.ok) {
         const aj = (await audRes.json()) as {
           events: AuditEventRecord[];
@@ -217,6 +278,7 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
           auditChainValid: aj.integrity?.valid ?? null,
         });
       }
+      set({ lastBackendSyncAt: new Date().toISOString() });
     } catch {
       // Ignore transient failures
     }
@@ -332,8 +394,25 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
     return true;
   },
 
+  previewOrderToBackend: async (payload) => {
+    const res = await fetch('/api/paper/orders/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = (await res.json().catch(() => ({}))) as OrderPreviewResponse & {
+      error?: string;
+    };
+    if (!res.ok) {
+      return { error: json.error ?? 'Order preview failed' };
+    }
+    return { preview: json };
+  },
+
   submitOrderToBackend: async (payload) => {
-    const res = await fetch('/api/orders', {
+    const endpoint =
+      get().operatingMode === 'PAPER_TRADING' ? '/api/paper/orders' : '/api/orders';
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -341,12 +420,22 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
     const json = (await res.json().catch(() => ({}))) as {
       order?: OrderRecord;
       error?: string;
+      code?: string;
     };
     if (json.order) {
       get().upsertOrderFromSse(json.order);
     }
     await get().refreshWorkspaceBackend();
-    return { order: json.order, error: res.ok ? undefined : json.error };
+    const orderError =
+      json.error ??
+      (json.order?.status === 'REJECTED' || json.order?.status === 'EXPIRED'
+        ? json.order.rejectionReason ?? `Order ${json.order.status.toLowerCase()}`
+        : undefined);
+    return {
+      order: json.order,
+      error: res.ok ? undefined : orderError,
+      code: json.code ?? json.order?.rejectionCode,
+    };
   },
 
   approveOrder: async (orderId, approve, reason) => {
@@ -363,14 +452,65 @@ export const usePlatformStore = create<PlatformStore>((set, get) => ({
   },
 
   cancelOrder: async (orderId) => {
-    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
-      method: 'POST',
-    });
+    const endpoint =
+      get().operatingMode === 'PAPER_TRADING'
+        ? `/api/paper/orders/${encodeURIComponent(orderId)}/cancel`
+        : `/api/orders/${encodeURIComponent(orderId)}/cancel`;
+    const res = await fetch(endpoint, { method: 'POST' });
     if (!res.ok) {
       const j = (await res.json().catch(() => ({}))) as { error?: string };
       set({ lastApiError: j.error ?? 'Order cancel failed' });
     }
     await get().refreshWorkspaceBackend();
+  },
+
+  closePaperPosition: async (instrument) => {
+    const res = await fetch(
+      `/api/paper/positions/${encodeURIComponent(instrument)}/close`,
+      { method: 'POST' }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      order?: OrderRecord;
+      error?: string;
+    };
+    await get().refreshWorkspaceBackend();
+    return { order: json.order, error: res.ok ? undefined : json.error };
+  },
+
+  flattenPaperAccount: async (reason) => {
+    const res = await fetch('/api/paper/account/flatten', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmFlatten: true, reason }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      verifiedFlat?: boolean;
+      cancelledOrderIds?: string[];
+      closingOrderIds?: string[];
+      failures?: Array<{ target: string; error: string }>;
+      durationMs?: number;
+      error?: string;
+    };
+    await get().refreshWorkspaceBackend();
+    return {
+      verifiedFlat: Boolean(json.verifiedFlat),
+      cancelledOrderIds: json.cancelledOrderIds ?? [],
+      closingOrderIds: json.closingOrderIds ?? [],
+      failures: json.failures ?? (json.error ? [{ target: 'account', error: json.error }] : []),
+      durationMs: json.durationMs ?? 0,
+      error: json.error,
+    };
+  },
+
+  resetPaperAccount: async (startingCashUsd) => {
+    const res = await fetch('/api/paper/account/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startingCashUsd }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    await get().refreshWorkspaceBackend();
+    return { ok: res.ok, error: res.ok ? undefined : json.error };
   },
 
   updateStrategyState: async (strategyId, nextState) => {

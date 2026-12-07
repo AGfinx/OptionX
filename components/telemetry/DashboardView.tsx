@@ -2,15 +2,17 @@
 
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Check, RotateCcw } from 'lucide-react';
+import { Check, RotateCcw, Star } from 'lucide-react';
 import {
   formatPct,
+  formatSignedUsd,
   formatSignedVolPts,
   formatTimestampTime,
   formatUsd,
 } from '@/lib/formatters';
 import { UNAVAILABLE_PUBLIC_LABEL } from '@/lib/schemas/cockpit';
 import { useCockpitStore } from '@/state/useCockpitStore';
+import { usePlatformStore } from '@/state/usePlatformStore';
 import { DataStateGate } from '@/components/primitives/DataStateGate';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
 import { WorkspacePanel } from '@/components/primitives/WorkspacePanel';
@@ -20,9 +22,13 @@ export function DashboardView() {
   const router = useRouter();
   const [underlyingFilter, setUnderlyingFilter] = useState<'ALL' | 'BTC' | 'ETH'>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'call' | 'put'>('ALL');
+  const [watchFilter, setWatchFilter] = useState<'ALL' | 'FAVORITES' | 'RECENTS'>('ALL');
 
   const selectedSymbol = useCockpitStore((s) => s.selectedSymbol);
   const selectSymbol = useCockpitStore((s) => s.selectSymbol);
+  const favoriteSymbols = useCockpitStore((s) => s.favoriteSymbols);
+  const recentSymbols = useCockpitStore((s) => s.recentSymbols);
+  const toggleFavoriteSymbol = useCockpitStore((s) => s.toggleFavoriteSymbol);
   const symbolSearchQuery = useCockpitStore((s) => s.symbolSearchQuery);
   const options = useCockpitStore((s) => s.options);
   const underlyings = useCockpitStore((s) => s.underlyings);
@@ -35,6 +41,12 @@ export function DashboardView() {
   const layout = useCockpitStore((s) => s.layout);
   const restoreAllPanels = useCockpitStore((s) => s.restoreAllPanels);
 
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
+  const account = usePlatformStore((s) => s.account);
+  const orders = usePlatformStore((s) => s.orders);
+  const positions = usePlatformStore((s) => s.positions);
+  const lastBackendSyncAt = usePlatformStore((s) => s.lastBackendSyncAt);
+
   const selectedOption = useMemo(
     () => options.find((o) => o.instrumentName === selectedSymbol) ?? options[0],
     [options, selectedSymbol]
@@ -46,6 +58,12 @@ export function DashboardView() {
       .filter((o) => {
         if (underlyingFilter !== 'ALL' && o.underlying !== underlyingFilter) return false;
         if (typeFilter !== 'ALL' && o.optionType !== typeFilter) return false;
+        if (watchFilter === 'FAVORITES' && !favoriteSymbols.includes(o.instrumentName)) {
+          return false;
+        }
+        if (watchFilter === 'RECENTS' && !recentSymbols.includes(o.instrumentName)) {
+          return false;
+        }
         if (
           q &&
           !o.instrumentName.toLowerCase().includes(q) &&
@@ -65,7 +83,16 @@ export function DashboardView() {
         return Math.abs(a.logMoneyness ?? 5) - Math.abs(b.logMoneyness ?? 5);
       })
       .slice(0, 60);
-  }, [options, underlyingFilter, typeFilter, symbolSearchQuery, selectedSymbol]);
+  }, [
+    options,
+    underlyingFilter,
+    typeFilter,
+    watchFilter,
+    favoriteSymbols,
+    recentSymbols,
+    symbolSearchQuery,
+    selectedSymbol,
+  ]);
 
   const densityRowClass =
     layout.tableDensity === 'compact'
@@ -81,6 +108,22 @@ export function DashboardView() {
   const ethSpot = underlyings.ETH?.price ?? underlyings.ETH_CG?.price;
   const total24hUsdVol = options.reduce((acc, o) => acc + (o.volumeUsd24h ?? 0), 0);
 
+  const paperActive = operatingMode !== 'READ_ONLY' && Boolean(account);
+  const openOrdersCount = orders.filter(
+    (o) => o.status === 'ACKNOWLEDGED' || o.status === 'PARTIALLY_FILLED'
+  ).length;
+  const portfolioGreeks = useMemo(() => {
+    return positions.reduce(
+      (acc, p) => ({
+        delta: acc.delta + p.delta * p.netQuantity,
+        gamma: acc.gamma + p.gamma * p.netQuantity,
+        theta: acc.theta + (p.theta ?? 0) * p.netQuantity,
+        vega: acc.vega + (p.vega ?? 0) * p.netQuantity,
+      }),
+      { delta: 0, gamma: 0, theta: 0, vega: 0 }
+    );
+  }, [positions]);
+
   const renderPanel = (id: string) => {
     switch (id) {
       case 'summary-cards':
@@ -89,14 +132,43 @@ export function DashboardView() {
             key={id}
             id={id}
             moduleId="dashboard"
-            title="Public Market Reference & Account Status"
-            subtitle="Live Public Spot/Options Context · Private Account Data Disconnected"
+            title={
+              paperActive
+                ? 'Market Context & Paper Trading Portfolio Summary'
+                : 'Public Market Reference & Account Status'
+            }
+            subtitle={
+              paperActive && account
+                ? `SIMULATED PAPER ACCOUNT (${account.accountId}) · NO LIVE BROKER EXECUTION`
+                : 'Live Public Spot/Options Context · Private Account Data Disconnected'
+            }
             critical
             defaultWide
+            headerRight={
+              paperActive && account ? (
+                <div className="flex items-center gap-1.5">
+                  <StatusBadge label="PAPER TRADING" tone="warning" compact />
+                  <StatusBadge
+                    label={`PAPER ${account.status ?? account.reconciliationStatus}`}
+                    tone={
+                      account.killSwitchActive || account.status === 'KILLED'
+                        ? 'halted'
+                        : account.reconciliationStatus === 'SYNCED'
+                          ? 'normal'
+                          : 'breach'
+                    }
+                    compact
+                  />
+                </div>
+              ) : null
+            }
             statusStrip={
               <span className="font-mono-num">
                 BTC {btcSpot ? formatUsd(btcSpot) : '--'} · ETH{' '}
                 {ethSpot ? formatUsd(ethSpot) : '--'} · {options.length} Active Deribit Contracts
+                {paperActive
+                  ? ` · Open Orders ${openOrdersCount} · Positions ${positions.length}`
+                  : ''}
               </span>
             }
           >
@@ -139,29 +211,78 @@ export function DashboardView() {
                 </div>
               </div>
 
-              <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--bg-base)] p-2.5">
-                <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                  Portfolio Net Value &amp; PnL
-                </div>
-                <div className="mt-1 text-[11px] font-semibold font-mono-num text-[var(--amber-warning)]">
-                  PORTFOLIO ACCOUNT DATA NOT CONNECTED
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                  {UNAVAILABLE_PUBLIC_LABEL}
-                </div>
-              </div>
+              {paperActive && account ? (
+                <>
+                  <div className="rounded border border-[var(--cyan-hyperiv)]/40 bg-[var(--bg-base)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Paper Account Equity (NLV)
+                    </div>
+                    <div className="mt-1 text-base font-semibold font-mono-num text-[var(--cyan-hyperiv)]">
+                      {formatUsd(account.netLiquidationValueUsd ?? account.cashBalanceUsd)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] font-mono-num text-[var(--text-muted)]">
+                      Real{' '}
+                      <span
+                        className={
+                          (account.realizedPnlUsd ?? 0) >= 0
+                            ? 'text-[var(--green-profit)]'
+                            : 'text-[var(--red-risk)]'
+                        }
+                      >
+                        {formatSignedUsd(account.realizedPnlUsd ?? 0)}
+                      </span>{' '}
+                      · Unrl{' '}
+                      <span
+                        className={
+                          (account.unrealizedPnlUsd ?? 0) >= 0
+                            ? 'text-[var(--green-profit)]'
+                            : 'text-[var(--red-risk)]'
+                        }
+                      >
+                        {formatSignedUsd(account.unrealizedPnlUsd ?? 0)}
+                      </span>
+                    </div>
+                  </div>
 
-              <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--bg-base)] p-2.5">
-                <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                  Account Margin &amp; Balances
-                </div>
-                <div className="mt-1 text-[11px] font-semibold font-mono-num text-[var(--amber-warning)]">
-                  PORTFOLIO ACCOUNT DATA NOT CONNECTED
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                  No private keys or balances connected
-                </div>
-              </div>
+                  <div className="rounded border border-[var(--cyan-hyperiv)]/40 bg-[var(--bg-base)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Buying Power &amp; Margin (Sim)
+                    </div>
+                    <div className="mt-1 text-base font-semibold font-mono-num text-[var(--green-profit)]">
+                      {formatUsd(account.buyingPowerUsd ?? account.cashBalanceUsd)}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)] font-mono-num">
+                      Used {formatUsd(account.usedMarginUsd ?? 0)} · Fees {formatUsd(account.todayFeesUsd ?? 0)} · Orders {openOrdersCount}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--bg-base)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Portfolio Net Value &amp; PnL
+                    </div>
+                    <div className="mt-1 text-[11px] font-semibold font-mono-num text-[var(--amber-warning)]">
+                      PORTFOLIO ACCOUNT DATA NOT CONNECTED
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      {UNAVAILABLE_PUBLIC_LABEL}
+                    </div>
+                  </div>
+
+                  <div className="rounded border border-[var(--amber-warning)]/40 bg-[var(--bg-base)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Account Margin &amp; Balances
+                    </div>
+                    <div className="mt-1 text-[11px] font-semibold font-mono-num text-[var(--amber-warning)]">
+                      PORTFOLIO ACCOUNT DATA NOT CONNECTED
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      No private keys or balances connected
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </WorkspacePanel>
         );
@@ -173,12 +294,19 @@ export function DashboardView() {
             id={id}
             moduleId="dashboard"
             title="Selected Contract Deribit Greeks & Portfolio Status"
-            subtitle="Public Deribit Ticker Greeks (Portfolio Account Greeks Unavailable)"
+            subtitle={
+              paperActive
+                ? `Public Deribit Ticker Greeks + Paper Portfolio Greeks (Calculated ${lastBackendSyncAt ? formatTimestampTime(lastBackendSyncAt) : 'Live'})`
+                : 'Public Deribit Ticker Greeks (Portfolio Account Greeks Unavailable)'
+            }
             defaultWide
             statusStrip={
               <span className="font-mono-num">
                 {selectedOption?.instrumentName ?? '--'} · Δ{' '}
                 {selectedOption?.delta !== undefined ? selectedOption.delta.toFixed(4) : 'N/A'}
+                {paperActive
+                  ? ` · Port Δ ${portfolioGreeks.delta.toFixed(3)} · ν ${portfolioGreeks.vega.toFixed(1)}`
+                  : ''}
               </span>
             }
           >
@@ -220,8 +348,10 @@ export function DashboardView() {
                       : 'UNAVAILABLE',
                 },
                 {
-                  label: 'Portfolio Net Greeks',
-                  val: 'ACCOUNT NOT CONNECTED',
+                  label: paperActive ? 'Paper Net Δ / Θ (Est.)' : 'Portfolio Net Greeks',
+                  val: paperActive
+                    ? `Δ ${portfolioGreeks.delta.toFixed(2)} / Θ ${portfolioGreeks.theta.toFixed(1)}`
+                    : 'ACCOUNT NOT CONNECTED',
                 },
               ].map((g) => (
                 <div
@@ -250,6 +380,20 @@ export function DashboardView() {
             defaultWide
             headerRight={
               <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                {(['ALL', 'FAVORITES', 'RECENTS'] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setWatchFilter(w)}
+                    className={`rounded border px-2 py-0.5 ${
+                      watchFilter === w
+                        ? 'border-[var(--amber-warning)] bg-[var(--amber-muted)] text-[var(--amber-warning)]'
+                        : 'border-[var(--border)] bg-[var(--bg-base)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {w}
+                  </button>
+                ))}
                 {(['ALL', 'BTC', 'ETH'] as const).map((u) => (
                   <button
                     key={u}
@@ -290,11 +434,13 @@ export function DashboardView() {
               <table className="w-full border-collapse text-left">
                 <thead className="sticky top-0 z-10 bg-[var(--bg-base)]">
                   <tr className="border-b border-[var(--border)] text-[10px] uppercase text-[var(--text-muted)]">
+                    <th className="py-1.5 px-1.5 w-6" aria-label="Favorite" />
                     <th className="py-1.5 px-2">Instrument</th>
                     <th className="py-1.5 px-2">Expiry</th>
                     <th className="py-1.5 px-2">Type</th>
                     <th className="py-1.5 px-2 text-right">Strike</th>
                     <th className="py-1.5 px-2 text-right">Bid / Ask (Coin)</th>
+                    <th className="py-1.5 px-2 text-right">Spread %</th>
                     <th className="py-1.5 px-2 text-right">Mark ($)</th>
                     <th className="py-1.5 px-2 text-right">Deribit IV</th>
                     <th className="py-1.5 px-2 text-right">Derived RV</th>
@@ -308,10 +454,15 @@ export function DashboardView() {
                 <tbody>
                   {filteredOptions.map((opt) => {
                     const isSelected = opt.instrumentName === selectedSymbol;
+                    const isFav = favoriteSymbols.includes(opt.instrumentName);
                     const rvVal = rvEstimates[opt.underlying]?.rv ?? null;
                     const spread =
                       opt.impliedVolatility !== undefined && rvVal !== null
                         ? opt.impliedVolatility - rvVal
+                        : null;
+                    const spreadPct =
+                      opt.bid !== undefined && opt.ask !== undefined && opt.mark && opt.mark > 0
+                        ? ((opt.ask - opt.bid) / opt.mark) * 100
                         : null;
                     return (
                       <tr
@@ -331,6 +482,23 @@ export function DashboardView() {
                             : 'hover:bg-[var(--bg-row-hover)]'
                         }`}
                       >
+                        <td className="py-1 px-1.5">
+                          <button
+                            type="button"
+                            aria-label={`Toggle favorite ${opt.instrumentName}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavoriteSymbol(opt.instrumentName);
+                            }}
+                            className={
+                              isFav
+                                ? 'text-[var(--amber-warning)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }
+                          >
+                            <Star className={`h-3 w-3 ${isFav ? 'fill-current' : ''}`} />
+                          </button>
+                        </td>
                         <td
                           className={`${densityRowClass} font-mono-num font-semibold text-[var(--cyan-hyperiv)]`}
                         >
@@ -354,6 +522,9 @@ export function DashboardView() {
                         <td className={`${densityRowClass} font-mono-num text-right`}>
                           {opt.bid !== undefined ? opt.bid.toFixed(4) : '--'} /{' '}
                           {opt.ask !== undefined ? opt.ask.toFixed(4) : '--'}
+                        </td>
+                        <td className={`${densityRowClass} font-mono-num text-right text-[var(--text-muted)]`}>
+                          {spreadPct !== null ? `${spreadPct.toFixed(2)}%` : '--'}
                         </td>
                         <td className={`${densityRowClass} font-mono-num text-right`}>
                           {opt.markUsd !== undefined ? formatUsd(opt.markUsd) : '--'}
@@ -582,7 +753,9 @@ export function DashboardView() {
               Trading Cockpit — Live Public Crypto Options &amp; Volatility Monitor
             </h1>
             <p className="text-[11px] text-[var(--text-muted)]">
-              LIVE PUBLIC MARKET DATA — READ ONLY · NO LIVE ORDER EXECUTION · Deribit Options &amp; Binance Spot Feeds
+              {paperActive
+                ? 'PAPER TRADING MODE · SIMULATED ORDERS & FILLS ONLY · NO LIVE BROKER EXECUTION · Live Deribit & Binance Public Feeds'
+                : 'LIVE PUBLIC MARKET DATA — READ ONLY · NO LIVE ORDER EXECUTION · Deribit Options & Binance Spot Feeds'}
             </p>
           </div>
           {anyCollapsed && (

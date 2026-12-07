@@ -55,6 +55,7 @@ describe('Commercial Platform Security, RBAC, OMS, Risk, Reconciliation & Audit'
       '001_initial_commercial_schema.sql',
       '002_paper_and_live_orders.sql',
       '003_reconciliation_and_strategies.sql',
+      '004_paper_trading_complete.sql',
     ]);
     const sql1 = fs.readFileSync(path.join(migDir, files[0]!), 'utf8');
     expect(sql1).toContain('prevent_audit_mutation');

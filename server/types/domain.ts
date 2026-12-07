@@ -66,35 +66,76 @@ export const OrderStatusSchema = z.enum([
 ]);
 export type OrderStatus = z.infer<typeof OrderStatusSchema>;
 
+export type ValidationIssue = {
+  code: string;
+  message: string;
+  field?: string;
+  severity: 'error' | 'warning';
+};
+
+export type OrderEventType =
+  | 'SUBMITTED'
+  | 'VALIDATED'
+  | 'ACCEPTED'
+  | 'TRIGGERED'
+  | 'PARTIALLY_FILLED'
+  | 'FILLED'
+  | 'CANCELLED'
+  | 'REJECTED';
+
+export type OrderEventRecord = {
+  eventId: string;
+  orderId: string;
+  eventType: OrderEventType;
+  status: OrderStatus;
+  message: string;
+  timestamp: string;
+};
+
 export type RiskCheckResult = {
   approved: boolean;
   checkedAt: string;
   checks: Array<{
     name: string;
     status: 'pass' | 'warn' | 'block';
+    code?: string;
+    field?: string;
     value?: string | number;
     limit?: string | number;
     reason?: string;
   }>;
+  errors?: ValidationIssue[];
+  warnings?: ValidationIssue[];
   requiresApproval: boolean;
 };
 
 export type OrderRecord = {
   orderId: string;
   idempotencyKey: string;
+  clientOrderId?: string;
   orgId: string;
   userId: string;
   accountId: string;
   strategyId: string;
+  strategyTag?: string;
   instrument: string;
+  instrumentType?: 'option' | 'spot';
   side: 'BUY' | 'SELL';
   quantity: number;
   filledQuantity: number;
-  orderType: 'LIMIT' | 'MARKET';
+  remainingQuantity?: number;
+  orderType: 'LIMIT' | 'MARKET' | 'STOP';
   limitPrice?: number;
+  stopPrice?: number;
   timeInForce: 'GTC' | 'IOC' | 'FOK';
+  reduceOnly?: boolean;
   operatingMode: 'PAPER_TRADING' | 'CONTROLLED_LIVE_TRADING';
   status: OrderStatus;
+  averageFillPrice?: number;
+  estimatedFees?: number;
+  realizedSlippage?: number;
+  rejectionCode?: string;
+  rejectionReason?: string;
   riskCheckResult?: RiskCheckResult;
   approvalResult?: {
     approved: boolean;
@@ -105,10 +146,13 @@ export type OrderRecord = {
   exchangeOrderId?: string;
   correlationId: string;
   createdAt: string;
+  updatedAt?: string;
   submittedAt?: string;
   acknowledgedAt?: string;
   filledAt?: string;
+  cancelledAt?: string;
   finalizedAt?: string;
+  events?: OrderEventRecord[];
 };
 
 export type FillRecord = {
@@ -120,6 +164,7 @@ export type FillRecord = {
   fillQty: number;
   fillPriceUsd: number;
   feeUsd: number;
+  slippageUsd?: number;
   isPaper: boolean;
   exchangeFillId?: string;
   executedAt: string;
@@ -131,12 +176,18 @@ export type PositionRecord = {
   orgId: string;
   instrument: string;
   netQuantity: number;
+  side?: 'LONG' | 'SHORT' | 'FLAT';
   avgEntryPriceUsd: number;
   markPriceUsd: number;
+  marketValueUsd?: number;
   unrealizedPnlUsd: number;
   realizedPnlUsd: number;
+  dailyPnlUsd?: number;
   delta: number;
   gamma: number;
+  theta?: number;
+  vega?: number;
+  marginImpactUsd?: number;
   updatedAt: string;
 };
 
@@ -145,12 +196,25 @@ export type AccountRecord = {
   orgId: string;
   accountType: 'PAPER' | 'CONTROLLED_LIVE';
   venue: string;
+  status?: 'ACTIVE' | 'KILLED' | 'FLATTENING' | 'RECONCILIATION_REQUIRED';
   cashBalanceUsd: number;
+  startingCashUsd?: number;
+  availableCashUsd?: number;
+  buyingPowerUsd?: number;
+  usedMarginUsd?: number;
+  netLiquidationValueUsd?: number;
+  realizedPnlUsd?: number;
+  unrealizedPnlUsd?: number;
+  todayFeesUsd?: number;
   initialEquityUsd: number;
   peakEquityUsd: number;
   dailyPnlUsd: number;
   maintenanceMarginUsd: number;
   reconciliationStatus: 'SYNCED' | 'RECONCILIATION_REQUIRED';
+  killSwitchActive?: boolean;
+  killSwitchActivatedAt?: string;
+  killSwitchActorId?: string;
+  killSwitchReason?: string;
   lastSnapshotAt: string;
 };
 
@@ -277,15 +341,68 @@ export type PlatformFeatureFlags = {
   adminConsoleEnabled: boolean;
 };
 
+export type OrderPreviewResponse = {
+  normalizedOrder: {
+    instrument: string;
+    instrumentType: 'option' | 'spot';
+    side: 'BUY' | 'SELL';
+    quantity: number;
+    orderType: 'MARKET' | 'LIMIT' | 'STOP';
+    limitPriceUsd?: number;
+    stopPriceUsd?: number;
+    timeInForce: 'GTC' | 'IOC' | 'FOK';
+    reduceOnly: boolean;
+    strategyId: string;
+    strategyTag?: string;
+  };
+  marketQuote: {
+    bidUsd: number | null;
+    askUsd: number | null;
+    markUsd: number | null;
+    spotPrice: number | null;
+    spreadBps: number | null;
+    dataSource: 'LIVE DATA' | 'PAPER MARKET' | 'DEMO DATA';
+    ageMs: number;
+    stale: boolean;
+  };
+  estimatedFillPriceUsd: number | null;
+  estimatedNotionalUsd: number;
+  estimatedFeesUsd: number;
+  estimatedSlippageUsd: number;
+  requiredMarginUsd: number;
+  buyingPowerImpactUsd: number;
+  projectedBuyingPowerUsd: number;
+  projectedPosition: {
+    currentQty: number;
+    projectedQty: number;
+    side: 'LONG' | 'SHORT' | 'FLAT';
+    projectedAvgEntryUsd: number;
+  };
+  projectedGreeks: {
+    delta: number;
+    gamma: number;
+    theta: number;
+    vega: number;
+  };
+  approved: boolean;
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+  disclosure: string;
+};
+
 export const CreateOrderRequestSchema = z.object({
-  idempotencyKey: z.string().min(8).max(128),
-  strategyId: z.string().min(1),
+  idempotencyKey: z.string().min(6).max(128).optional(),
+  clientOrderId: z.string().min(4).max(128).optional(),
+  strategyId: z.string().min(1).default('strat-manual-options'),
+  strategyTag: z.string().max(64).optional(),
   instrument: z.string().min(3),
   side: z.enum(['BUY', 'SELL']),
   quantity: z.number().positive().max(1000),
-  orderType: z.enum(['LIMIT', 'MARKET']),
+  orderType: z.enum(['LIMIT', 'MARKET', 'STOP']),
   limitPrice: z.number().positive().optional(),
+  stopPrice: z.number().positive().optional(),
   timeInForce: z.enum(['GTC', 'IOC', 'FOK']).default('GTC'),
+  reduceOnly: z.boolean().optional(),
   marketContext: z
     .object({
       bid: z.number().optional(),
@@ -296,6 +413,10 @@ export const CreateOrderRequestSchema = z.object({
       dataAgeMs: z.number().optional(),
       exchangeConnected: z.boolean().optional(),
       instrumentActive: z.boolean().optional(),
+      delta: z.number().optional(),
+      gamma: z.number().optional(),
+      theta: z.number().optional(),
+      vega: z.number().optional(),
     })
     .optional(),
 });

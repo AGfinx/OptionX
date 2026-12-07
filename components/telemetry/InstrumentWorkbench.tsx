@@ -19,12 +19,13 @@ import {
   formatTimestampTime,
   formatUsd,
 } from '@/lib/formatters';
-import type { ChartMode } from '@/lib/schemas/cockpit';
-import type { OrderRecord } from '@/server/types/domain';
+import type { ChartMode, LiveOptionQuote } from '@/lib/schemas/cockpit';
 import { useCockpitStore } from '@/state/useCockpitStore';
 import { usePlatformStore } from '@/state/usePlatformStore';
 import type { ChartFeedStatus } from '@/components/charts/ChartDataStatus';
 import { StatusBadge } from '@/components/primitives/StatusBadge';
+import { PaperOrderTicket } from '@/components/telemetry/PaperOrderTicket';
+import { PaperPositionsPanel } from '@/components/telemetry/PaperPositionsPanel';
 
 const TradingChart = dynamic(
   () => import('@/components/charts/TradingChart').then((m) => m.TradingChart),
@@ -38,7 +39,7 @@ const TradingChart = dynamic(
   }
 );
 
-type WorkbenchTab = 'chart' | 'slice' | 'ladder' | 'activity' | 'oms';
+type WorkbenchTab = 'chart' | 'slice' | 'ladder' | 'activity' | 'oms' | 'positions';
 
 export function InstrumentWorkbench() {
   const router = useRouter();
@@ -63,28 +64,43 @@ export function InstrumentWorkbench() {
 
   const operatingMode = usePlatformStore((s) => s.operatingMode);
   const modeLabel = usePlatformStore((s) => s.modeLabel);
-  const authenticated = usePlatformStore((s) => s.authenticated);
   const orders = usePlatformStore((s) => s.orders);
+  const positions = usePlatformStore((s) => s.positions);
   const fills = usePlatformStore((s) => s.fills);
   const strategies = usePlatformStore((s) => s.strategies);
-  const submitOrderToBackend = usePlatformStore((s) => s.submitOrderToBackend);
-  const approveOrder = usePlatformStore((s) => s.approveOrder);
-  const cancelOrder = usePlatformStore((s) => s.cancelOrder);
-  const setAuthModalOpen = usePlatformStore((s) => s.setAuthModalOpen);
+  const orderPrefill = usePlatformStore((s) => s.orderPrefill);
 
-  const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
-  const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('MARKET');
-  const [quantity, setQuantity] = useState<number>(1);
-  const [limitPrice, setLimitPrice] = useState<number>(0.05);
-  const [strategyId, setStrategyId] = useState<string>('strat-manual-options');
-  const [lastOrderResult, setLastOrderResult] = useState<{
-    order?: OrderRecord;
-    error?: string;
-  } | null>(null);
+  React.useEffect(() => {
+    if (orderPrefill) {
+      setTab('oms');
+    }
+  }, [orderPrefill]);
+
+  const fallbackOption = useMemo<LiveOptionQuote>(
+    () => ({
+      source: 'deribit',
+      instrumentName: selectedSymbol || 'BTC-25DEC26-96000-C',
+      underlying: 'BTC',
+      optionType: 'call',
+      strike: 96_000,
+      expiry: '25DEC26',
+      expirationTimestamp: Date.now() + 86_400_000 * 30,
+      maturityYears: 30 / 365,
+      timestamp: new Date().toISOString(),
+      freshness: {
+        source: 'deribit',
+        receivedAt: new Date().toISOString(),
+        ageMs: 0,
+        staleAfterMs: 10_000,
+        state: 'disconnected',
+      },
+    }),
+    [selectedSymbol]
+  );
 
   const selectedOption = useMemo(
-    () => options.find((o) => o.instrumentName === selectedSymbol) ?? options[0],
-    [options, selectedSymbol]
+    () => options.find((o) => o.instrumentName === selectedSymbol) ?? options[0] ?? fallbackOption,
+    [options, selectedSymbol, fallbackOption]
   );
 
   const underlying = selectedOption?.underlying ?? 'BTC';
@@ -250,14 +266,6 @@ export function InstrumentWorkbench() {
     surfaceUpdatedAt,
   ]);
 
-  if (!selectedOption) {
-    return (
-      <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-4 text-xs text-[var(--text-muted)]">
-        Waiting for Deribit active option contract selection...
-      </div>
-    );
-  }
-
   const ivRvSpread =
     selectedOption.impliedVolatility !== undefined && rvEst.rv !== null
       ? selectedOption.impliedVolatility - rvEst.rv
@@ -268,36 +276,6 @@ export function InstrumentWorkbench() {
       t.instrumentName === selectedOption.instrumentName ||
       t.instrumentName.startsWith(underlying)
   );
-
-  const canSubmitOrder =
-    authenticated &&
-    (operatingMode === 'PAPER_TRADING' ||
-      operatingMode === 'CONTROLLED_LIVE_TRADING');
-
-  const handleSubmitOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const idempotencyKey = `ui-${selectedOption.instrumentName}-${globalThis.crypto?.randomUUID?.() ?? Date.now()}`;
-    const res = await submitOrderToBackend({
-      idempotencyKey,
-      strategyId,
-      instrument: selectedOption.instrumentName,
-      side,
-      quantity,
-      orderType,
-      limitPrice: orderType === 'LIMIT' ? limitPrice : undefined,
-      timeInForce: 'GTC',
-      marketContext: {
-        bid: selectedOption.bid,
-        ask: selectedOption.ask,
-        markUsd: selectedOption.markUsd,
-        spotPrice: liveSpot,
-        dataAgeMs: selectedOption.freshness.ageMs,
-        exchangeConnected: selectedOption.freshness.state === 'connected',
-        instrumentActive: true,
-      },
-    });
-    setLastOrderResult(res);
-  };
 
   return (
     <div className="space-y-3">
@@ -347,7 +325,11 @@ export function InstrumentWorkbench() {
             </span>
           </div>
           <StatusBadge
-            label={`SOURCE: DERIBIT (${selectedOption.freshness.state.toUpperCase()})`}
+            label={
+              selectedOption.freshness.state === 'connected'
+                ? 'LIVE DATA · DERIBIT'
+                : `DERIBIT (${selectedOption.freshness.state.toUpperCase()})`
+            }
             tone={selectedOption.freshness.state === 'connected' ? 'normal' : 'warning'}
             compact
           />
@@ -410,7 +392,8 @@ export function InstrumentWorkbench() {
               { id: 'slice', label: 'Deribit Strike Slice' },
               { id: 'ladder', label: 'Deribit Order Book (Read-Only)' },
               { id: 'activity', label: 'Live Public Trades' },
-              { id: 'oms', label: `OMS & Risk Ticket (${orders.length})` },
+              { id: 'oms', label: `OMS & Paper Ticket (${orders.length})` },
+              { id: 'positions', label: `Paper Positions (${positions.length})` },
             ] as const
           ).map((t) => (
             <button
@@ -618,186 +601,11 @@ export function InstrumentWorkbench() {
       )}
 
       {tab === 'oms' && (
-        <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-3 space-y-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <span className="font-semibold text-[var(--text-primary)]">
-                Server-Validated Order Ticket &amp; Lifecycle
-              </span>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                All orders pass 19 server-side pre-trade risk checks before entering SUBMITTING.
-              </p>
-            </div>
-            {!authenticated && (
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="rounded border border-[var(--cyan-hyperiv)] bg-[var(--cyan-muted)] px-2.5 py-1 text-[11px] text-[var(--cyan-hyperiv)]"
-              >
-                Sign In to Access OMS
-              </button>
-            )}
-          </div>
+        <PaperOrderTicket selectedOption={selectedOption} liveSpot={liveSpot} />
+      )}
 
-          {!canSubmitOrder ? (
-            <div className="rounded border border-[var(--amber-warning)]/50 bg-[var(--amber-muted)] px-3 py-2 text-[11px] font-mono-num text-[var(--amber-warning)]">
-              {!authenticated
-                ? 'AUTHENTICATION REQUIRED: Sign in with RESEARCHER/TRADER/ADMIN role and switch operating mode to PAPER_TRADING.'
-                : `OPERATING MODE ${operatingMode}: Order submission is disabled in ${operatingMode}.`}
-            </div>
-          ) : (
-            <form
-              onSubmit={handleSubmitOrder}
-              className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5"
-            >
-              <div>
-                <label className="block text-[10px] text-[var(--text-muted)] uppercase">Side</label>
-                <select
-                  value={side}
-                  onChange={(e) => setSide(e.target.value as 'BUY' | 'SELL')}
-                  className="w-full rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-1 font-mono-num"
-                >
-                  <option value="BUY">BUY</option>
-                  <option value="SELL">SELL</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] text-[var(--text-muted)] uppercase">Type</label>
-                <select
-                  value={orderType}
-                  onChange={(e) => setOrderType(e.target.value as 'LIMIT' | 'MARKET')}
-                  className="w-full rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-1 font-mono-num"
-                >
-                  <option value="MARKET">MARKET</option>
-                  <option value="LIMIT">LIMIT</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] text-[var(--text-muted)] uppercase">Qty</label>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={0.1}
-                  value={quantity}
-                  onChange={(e) => setQuantity(Number(e.target.value))}
-                  className="w-full rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-1 font-mono-num"
-                />
-              </div>
-              {orderType === 'LIMIT' && (
-                <div>
-                  <label className="block text-[10px] text-[var(--text-muted)] uppercase">
-                    Limit (Coin)
-                  </label>
-                  <input
-                    type="number"
-                    step={0.0005}
-                    value={limitPrice}
-                    onChange={(e) => setLimitPrice(Number(e.target.value))}
-                    className="w-full rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-1 font-mono-num"
-                  />
-                </div>
-              )}
-              <div>
-                <label className="block text-[10px] text-[var(--text-muted)] uppercase">
-                  Strategy
-                </label>
-                <select
-                  value={strategyId}
-                  onChange={(e) => setStrategyId(e.target.value)}
-                  className="w-full rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-1 font-mono-num"
-                >
-                  {strategies.map((s) => (
-                    <option key={s.strategyId} value={s.strategyId}>
-                      {s.name} ({s.state})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="submit"
-                className="rounded border border-[var(--cyan-hyperiv)] bg-[var(--cyan-muted)] px-3 py-1 font-semibold text-[var(--cyan-hyperiv)]"
-              >
-                Submit ({operatingMode === 'PAPER_TRADING' ? 'PAPER' : 'LIVE REQ'})
-              </button>
-            </form>
-          )}
-
-          {lastOrderResult?.error && (
-            <div className="rounded border border-[var(--red-risk)]/60 bg-[var(--red-muted)] px-3 py-1.5 text-[11px] font-mono-num text-[var(--red-risk)]">
-              {lastOrderResult.error}
-            </div>
-          )}
-
-          {orders.length > 0 && (
-            <div className="overflow-x-auto max-h-48 overflow-y-auto">
-              <table className="w-full border-collapse text-left text-[11px] font-mono-num">
-                <thead>
-                  <tr className="border-b border-[var(--border)] text-[10px] uppercase text-[var(--text-muted)]">
-                    <th className="py-1 px-2">Order ID</th>
-                    <th className="py-1 px-2">Mode</th>
-                    <th className="py-1 px-2">Instrument</th>
-                    <th className="py-1 px-2">Side / Qty</th>
-                    <th className="py-1 px-2">Status</th>
-                    <th className="py-1 px-2">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {orders.slice(0, 12).map((o) => (
-                    <tr key={o.orderId} className="border-b border-[var(--border-subtle)]">
-                      <td className="py-1 px-2 text-[var(--text-muted)]">{o.orderId}</td>
-                      <td className="py-1 px-2">
-                        <StatusBadge
-                          label={o.operatingMode === 'PAPER_TRADING' ? 'PAPER' : 'LIVE'}
-                          tone={o.operatingMode === 'PAPER_TRADING' ? 'warning' : 'breach'}
-                          compact
-                        />
-                      </td>
-                      <td className="py-1 px-2 text-[var(--cyan-hyperiv)]">{o.instrument}</td>
-                      <td className="py-1 px-2">
-                        {o.side} {o.filledQuantity}/{o.quantity}
-                      </td>
-                      <td className="py-1 px-2">
-                        <StatusBadge
-                          label={o.status}
-                          tone={
-                            o.status === 'FILLED'
-                              ? 'normal'
-                              : o.status === 'REJECTED' || o.status === 'RECONCILIATION_REQUIRED'
-                                ? 'breach'
-                                : 'cyan'
-                          }
-                          compact
-                        />
-                      </td>
-                      <td className="py-1 px-2 space-x-1">
-                        {o.status === 'PENDING_APPROVAL' && (
-                          <button
-                            type="button"
-                            onClick={() => approveOrder(o.orderId, true)}
-                            className="rounded border border-[var(--green-profit)] px-1.5 py-0.5 text-[10px] text-[var(--green-profit)]"
-                          >
-                            Approve
-                          </button>
-                        )}
-                        {(o.status === 'ACKNOWLEDGED' ||
-                          o.status === 'PARTIALLY_FILLED' ||
-                          o.status === 'PENDING_APPROVAL') && (
-                          <button
-                            type="button"
-                            onClick={() => cancelOrder(o.orderId)}
-                            className="rounded border border-[var(--red-risk)] px-1.5 py-0.5 text-[10px] text-[var(--red-risk)]"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+      {tab === 'positions' && (
+        <PaperPositionsPanel onOpenTicketTab={() => setTab('oms')} />
       )}
     </div>
   );

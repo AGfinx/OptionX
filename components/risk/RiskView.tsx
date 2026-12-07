@@ -3,7 +3,12 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, RefreshCw, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
 import { computeHypotheticalStressMatrix } from '@/lib/calculations';
-import { formatPct, formatSignedUsd, formatUsd } from '@/lib/formatters';
+import {
+  formatPct,
+  formatSignedUsd,
+  formatTimestampTime,
+  formatUsd,
+} from '@/lib/formatters';
 import {
   UNAVAILABLE_PUBLIC_LABEL,
   type StressCell,
@@ -26,9 +31,11 @@ export function RiskView() {
   const updateHypotheticalQuantity = useCockpitStore(
     (s) => s.updateHypotheticalQuantity
   );
+  const setKillSwitchDialogOpen = useCockpitStore((s) => s.setKillSwitchDialogOpen);
   const layout = useCockpitStore((s) => s.layout);
   const restoreAllPanels = useCockpitStore((s) => s.restoreAllPanels);
 
+  const session = usePlatformStore((s) => s.session);
   const operatingMode = usePlatformStore((s) => s.operatingMode);
   const account = usePlatformStore((s) => s.account);
   const positions = usePlatformStore((s) => s.positions);
@@ -36,9 +43,15 @@ export function RiskView() {
   const reconciliationReports = usePlatformStore((s) => s.reconciliationReports);
   const runReconciliation = usePlatformStore((s) => s.runReconciliation);
   const resolveReconciliation = usePlatformStore((s) => s.resolveReconciliation);
+  const flattenPaperAccount = usePlatformStore((s) => s.flattenPaperAccount);
+  const resetPaperAccount = usePlatformStore((s) => s.resetPaperAccount);
 
   const [qtyInput, setQtyInput] = useState<number>(-1);
   const [inspectedCell, setInspectedCell] = useState<StressCell | null>(null);
+  const [confirmFlattenChecked, setConfirmFlattenChecked] = useState(false);
+  const [flattening, setFlattening] = useState(false);
+  const [flattenSummary, setFlattenSummary] = useState<string | null>(null);
+  const [resetSummary, setResetSummary] = useState<string | null>(null);
 
   const selectedOption = useMemo(
     () => options.find((o) => o.instrumentName === selectedSymbol) ?? options[0],
@@ -115,57 +128,232 @@ export function RiskView() {
               </div>
             ) : (
               <div className="space-y-3 text-xs font-mono-num">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                    <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                      {account.accountType} Cash
-                    </div>
-                    <div className="font-semibold text-[var(--cyan-hyperiv)]">
-                      {formatUsd(account.cashBalanceUsd)}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                    <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                      Maint Margin / Cap
-                    </div>
-                    <div>
-                      {formatUsd(account.maintenanceMarginUsd)} /{' '}
-                      {riskLimits ? `${(riskLimits.maxCashMarginRatio * 100).toFixed(0)}%` : '50%'}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                    <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                      Server Drawdown Cap
-                    </div>
-                    <div>
-                      {riskLimits ? `${(riskLimits.maxDrawdownPct * 100).toFixed(1)}%` : '5.0%'}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
-                    <div className="text-[10px] text-[var(--text-muted)] uppercase">
-                      Reconciliation
-                    </div>
-                    <StatusBadge
-                      label={account.reconciliationStatus}
-                      tone={account.reconciliationStatus === 'SYNCED' ? 'normal' : 'breach'}
-                      compact
-                    />
-                  </div>
-                </div>
+                {(() => {
+                  const cashRatio =
+                    account.cashBalanceUsd > 0
+                      ? account.maintenanceMarginUsd / account.cashBalanceUsd
+                      : 0;
+                  const maxCashRatio = riskLimits?.maxCashMarginRatio ?? 0.5;
+                  const nlv =
+                    account.netLiquidationValueUsd ??
+                    account.initialEquityUsd + account.dailyPnlUsd;
+                  const ddPct =
+                    account.peakEquityUsd > 0
+                      ? Math.max(0, (account.peakEquityUsd - nlv) / account.peakEquityUsd)
+                      : 0;
+                  const maxDdPct = riskLimits?.maxDrawdownPct ?? 0.05;
+                  const isEmergency =
+                    operatingMode === 'HALTED' ||
+                    Boolean(account.killSwitchActive) ||
+                    account.status === 'KILLED';
+                  const isBlocking =
+                    isEmergency ||
+                    account.reconciliationStatus === 'RECONCILIATION_REQUIRED' ||
+                    cashRatio > maxCashRatio ||
+                    ddPct >= maxDdPct;
+                  const isWarning =
+                    !isBlocking &&
+                    (cashRatio >= maxCashRatio * 0.8 || ddPct >= maxDdPct * 0.8);
+                  const canResetDevOrAdmin =
+                    process.env.NODE_ENV !== 'production' ||
+                    session?.role === 'PLATFORM_ADMIN' ||
+                    session?.role === 'OPERATIONS_ADMIN';
+                  const sortedExposures = [...positions].sort(
+                    (a, b) =>
+                      Math.abs(b.marketValueUsd ?? b.markPriceUsd * b.netQuantity) -
+                      Math.abs(a.marketValueUsd ?? a.markPriceUsd * a.netQuantity)
+                  );
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    Positions: {positions.length} · Venue: {account.venue}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void runReconciliation(account.accountId)}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--cyan-hyperiv)]/50 bg-[var(--cyan-muted)] px-2.5 py-1 text-[11px] text-[var(--cyan-hyperiv)]"
-                  >
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                    <span>Run Account Reconciliation</span>
-                  </button>
-                </div>
+                  return (
+                    <>
+                      {/* Severity State Strip: Informational Warning / Blocking Risk / Emergency */}
+                      {isEmergency ? (
+                        <div className="rounded border-2 border-[var(--red-risk)] bg-[var(--red-muted)] p-2.5 text-[var(--red-risk)]">
+                          <div className="font-bold uppercase">
+                            EMERGENCY ACCOUNT STATE: KILL SWITCH ACTIVE / SYSTEM HALTED
+                          </div>
+                          <div className="text-[11px] text-[var(--text-primary)]">
+                            Activated:{' '}
+                            {account.killSwitchActivatedAt
+                              ? formatTimestampTime(account.killSwitchActivatedAt)
+                              : 'Active'}{' '}
+                            · Actor: {account.killSwitchActorId ?? session?.userId ?? 'System'} · Reason:{' '}
+                            {account.killSwitchReason ?? 'Emergency halt engaged'}
+                          </div>
+                        </div>
+                      ) : isBlocking ? (
+                        <div className="rounded border border-[var(--red-risk)] bg-[var(--red-muted)] p-2 text-[var(--red-risk)]">
+                          ORDER-BLOCKING RISK ERROR: Margin, drawdown, or reconciliation threshold requires resolution before new paper orders can execute.
+                        </div>
+                      ) : isWarning ? (
+                        <div className="rounded border border-[var(--amber-warning)] bg-[var(--amber-muted)] p-2 text-[var(--amber-warning)]">
+                          INFORMATIONAL WARNING: Margin or drawdown utilization exceeds 80% of configured risk budget.
+                        </div>
+                      ) : null}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                          <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                            Buying Power ({account.accountType})
+                          </div>
+                          <div className="font-semibold text-[var(--green-profit)]">
+                            {formatUsd(account.buyingPowerUsd ?? account.cashBalanceUsd)}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            Cash {formatUsd(account.cashBalanceUsd)}
+                          </div>
+                        </div>
+                        <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                          <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                            Initial / Maint Margin
+                          </div>
+                          <div>
+                            {formatUsd(account.usedMarginUsd ?? 0)} /{' '}
+                            {formatUsd(account.maintenanceMarginUsd)}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            Util {(cashRatio * 100).toFixed(1)}% (Cap {(maxCashRatio * 100).toFixed(0)}%)
+                          </div>
+                        </div>
+                        <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                          <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                            Drawdown / Daily Loss
+                          </div>
+                          <div>
+                            {(ddPct * 100).toFixed(2)}% / Cap {(maxDdPct * 100).toFixed(1)}%
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            Daily PnL {formatSignedUsd(account.dailyPnlUsd)}
+                          </div>
+                        </div>
+                        <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2">
+                          <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                            Reconciliation / Status
+                          </div>
+                          <StatusBadge
+                            label={account.status ?? account.reconciliationStatus}
+                            tone={
+                              isEmergency
+                                ? 'halted'
+                                : account.reconciliationStatus === 'SYNCED'
+                                  ? 'normal'
+                                  : 'breach'
+                            }
+                            compact
+                          />
+                        </div>
+                      </div>
+
+                      {/* Position Concentration / Largest Exposures */}
+                      {sortedExposures.length > 0 && (
+                        <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 space-y-1">
+                          <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                            Largest Paper Exposures &amp; Concentration
+                          </div>
+                          {sortedExposures.slice(0, 4).map((pos) => (
+                            <div
+                              key={pos.positionId}
+                              className="flex items-center justify-between text-[11px]"
+                            >
+                              <span className="text-[var(--cyan-hyperiv)]">
+                                {pos.instrument} ({pos.netQuantity})
+                              </span>
+                              <span>
+                                MV {formatUsd(pos.marketValueUsd ?? pos.markPriceUsd * pos.netQuantity)} · Margin{' '}
+                                {formatUsd(pos.marginImpactUsd ?? 0)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Protected Paper Controls: Kill Switch + Explicit Flatten + Dev/Admin Reset */}
+                      <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase text-[var(--text-primary)]">
+                            Paper Account Emergency &amp; Flatten Controls
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setKillSwitchDialogOpen(true)}
+                              className="rounded border border-[var(--red-risk)] bg-[var(--red-muted)] px-2.5 py-1 text-[11px] text-[var(--red-risk)]"
+                            >
+                              Paper Kill Switch
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void runReconciliation(account.accountId)}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--cyan-hyperiv)]/50 bg-[var(--cyan-muted)] px-2.5 py-1 text-[11px] text-[var(--cyan-hyperiv)]"
+                            >
+                              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                              <span>Run Reconciliation</span>
+                            </button>
+                            {canResetDevOrAdmin && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await resetPaperAccount();
+                                  setResetSummary(
+                                    res.ok
+                                      ? 'Paper account reset to initial simulated cash balance.'
+                                      : res.error ?? 'Reset denied'
+                                  );
+                                }}
+                                className="rounded border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--amber-warning)]"
+                              >
+                                Reset Paper Account
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={confirmFlattenChecked}
+                              onChange={(e) => setConfirmFlattenChecked(e.target.checked)}
+                              className="accent-[var(--red-risk)]"
+                            />
+                            <span>
+                              Confirm cancelling all open paper orders &amp; closing all paper positions
+                            </span>
+                          </label>
+                          <button
+                            type="button"
+                            disabled={!confirmFlattenChecked || flattening}
+                            onClick={async () => {
+                              setFlattening(true);
+                              const res = await flattenPaperAccount('Risk panel manual flatten');
+                              setFlattenSummary(
+                                res.verifiedFlat
+                                  ? `Account verified FLAT (${res.cancelledOrderIds.length} cancelled, ${res.closingOrderIds.length} closed in ${res.durationMs}ms).`
+                                  : `Flatten partial failure: ${res.failures.map((f) => `${f.target}: ${f.error}`).join('; ')}`
+                              );
+                              setConfirmFlattenChecked(false);
+                              setFlattening(false);
+                            }}
+                            className="rounded border border-[var(--red-risk)] bg-[var(--red-muted)] px-3 py-1 text-[11px] font-semibold text-[var(--red-risk)] disabled:opacity-40"
+                          >
+                            {flattening ? 'Flattening...' : 'Flatten Paper Account'}
+                          </button>
+                        </div>
+
+                        {flattenSummary && (
+                          <div className="rounded border border-[var(--cyan-hyperiv)]/40 bg-[var(--bg-panel)] px-2.5 py-1 text-[11px]">
+                            {flattenSummary}
+                          </div>
+                        )}
+                        {resetSummary && (
+                          <div className="rounded border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px]">
+                            {resetSummary}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {reconciliationReports.length > 0 && (
                   <div className="space-y-1 max-h-28 overflow-y-auto">

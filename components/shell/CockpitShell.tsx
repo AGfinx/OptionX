@@ -35,6 +35,8 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
   const setKillSwitchDialogOpen = useCockpitStore((s) => s.setKillSwitchDialogOpen);
   const setResearchMetricsOpen = useCockpitStore((s) => s.setResearchMetricsOpen);
 
+  const authenticated = usePlatformStore((s) => s.authenticated);
+  const operatingMode = usePlatformStore((s) => s.operatingMode);
   const refreshSessionAndMode = usePlatformStore((s) => s.refreshSessionAndMode);
   const refreshWorkspaceBackend = usePlatformStore((s) => s.refreshWorkspaceBackend);
   const applyModeSnapshot = usePlatformStore((s) => s.applyModeSnapshot);
@@ -80,11 +82,21 @@ export function CockpitShell({ children }: { children: React.ReactNode }) {
     es.addEventListener('reconciliation_update', refreshOnEvent);
     es.addEventListener('circuit_breaker', refreshOnEvent);
     es.addEventListener('strategy_update', refreshOnEvent);
+    es.addEventListener('portfolio_reset', refreshOnEvent);
 
     return () => {
       es.close();
     };
   }, [applyModeSnapshot, refreshWorkspaceBackend, upsertOrderFromSse]);
+
+  // Periodic paper order/account sync & open limit/stop evaluation while in PAPER_TRADING
+  useEffect(() => {
+    if (!authenticated || operatingMode !== 'PAPER_TRADING') return;
+    const timer = setInterval(() => {
+      void refreshWorkspaceBackend({ evaluateOpen: true });
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [authenticated, operatingMode, refreshWorkspaceBackend]);
 
   // Start real public market-data connections (Deribit WS/REST, Binance WS/REST, CoinGecko REST)
   useEffect(() => {
