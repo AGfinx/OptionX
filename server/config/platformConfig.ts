@@ -64,6 +64,23 @@ export function getPlatformEnvironmentConfig(): PlatformEnvironmentConfig {
     .map((s) => s.trim())
     .filter(Boolean);
 
+  // Validate required secrets/env vars at startup — fail fast with clear errors
+  const missingSecrets: string[] = [];
+  if (appEnv === 'production' || appEnv === 'staging') {
+    if (!process.env.SESSION_SECRET) missingSecrets.push('SESSION_SECRET');
+    if (!process.env.DATABASE_URL) missingSecrets.push('DATABASE_URL');
+    if (parseBool(process.env.FEATURE_CONTROLLED_LIVE_TRADING, false)) {
+      if (!process.env.DERIBIT_CONTROLLED_LIVE_KEY) missingSecrets.push('DERIBIT_CONTROLLED_LIVE_KEY');
+      if (!process.env.DERIBIT_CONTROLLED_LIVE_SECRET) missingSecrets.push('DERIBIT_CONTROLLED_LIVE_SECRET');
+    }
+  }
+  if (missingSecrets.length > 0) {
+    throw new Error(
+      `[OptionX Config] Missing required secrets for ${appEnv}: ${missingSecrets.join(', ')}. ` +
+      'Set these in your environment or .env file before starting.'
+    );
+  }
+
   return {
     environment: appEnv,
     appBaseUrl,

@@ -229,6 +229,7 @@ export type RiskLimitsConfig = {
   maxCashMarginRatio: number; // default 0.50 (50%)
   maxDailyLossUsd: number;
   maxSpreadBps: number;
+  maxPriceCollarBps: number; // max price deviation from mid in bps (default 100 = 1%)
   requireManualApprovalLive: boolean;
   updatedBy: string;
   updatedAt: string;
@@ -403,6 +404,7 @@ export const CreateOrderRequestSchema = z.object({
   stopPrice: z.number().positive().optional(),
   timeInForce: z.enum(['GTC', 'IOC', 'FOK']).default('GTC'),
   reduceOnly: z.boolean().optional(),
+  dryRun: z.boolean().optional(),
   marketContext: z
     .object({
       bid: z.number().optional(),

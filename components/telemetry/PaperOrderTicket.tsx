@@ -139,6 +139,30 @@ export function PaperOrderTicket({ selectedOption, liveSpot }: Props) {
     Boolean(account?.killSwitchActive) ||
     account?.status === 'KILLED';
 
+  // Client-side pre-submit validation — catches obvious errors before a round-trip to the server
+  const validateOrder = (): { valid: boolean; errors: string[] } => {
+    const errors: string[] = [];
+    if (!quantity || !Number.isFinite(quantity) || quantity <= 0) {
+      errors.push('Quantity must be greater than 0');
+    }
+    if (orderType === 'LIMIT' && (!limitPrice || !Number.isFinite(limitPrice) || limitPrice <= 0)) {
+      errors.push('Limit orders require a positive limit price');
+    }
+    if (orderType === 'STOP' && (!stopPrice || !Number.isFinite(stopPrice) || stopPrice <= 0)) {
+      errors.push('Stop orders require a positive stop price');
+    }
+    if (selectedOption.freshness.state === 'stale' || selectedOption.freshness.state === 'disconnected') {
+      errors.push('Market data is stale — order submission blocked');
+    }
+    if (!authenticated) {
+      errors.push('Authentication required');
+    }
+    if (isKilled) {
+      errors.push('System is halted or account kill switch is active');
+    }
+    return { valid: errors.length === 0, errors };
+  };
+
   const handlePreview = async () => {
     setPreviewing(true);
     setPreviewError(null);
@@ -158,6 +182,14 @@ export function PaperOrderTicket({ selectedOption, liveSpot }: Props) {
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (inFlightLockRef.current || submitting || isKilled) return;
+
+    // Client-side pre-submit validation
+    const validation = validateOrder();
+    if (!validation.valid) {
+      setLastOrderResult({ error: validation.errors.join(' · ') });
+      return;
+    }
+
     inFlightLockRef.current = true;
     setSubmitting(true);
     setLastOrderResult(null);

@@ -83,6 +83,20 @@ export function TelemetryHeader() {
   const btcSpot = underlyings.BTC?.price ?? underlyings.BTC_CG?.price;
   const ethSpot = underlyings.ETH?.price ?? underlyings.ETH_CG?.price;
 
+  // Connection-loss detection: any provider beyond its stale threshold
+  const isAnyFeedStale =
+    providerHealth.deribit.state === 'stale' ||
+    providerHealth.deribit.state === 'disconnected' ||
+    providerHealth.binance.state === 'stale' ||
+    providerHealth.binance.state === 'disconnected' ||
+    providerHealth.coingecko.state === 'stale' ||
+    providerHealth.coingecko.state === 'disconnected';
+  const staleFeeds = [
+    providerHealth.deribit.state === 'stale' || providerHealth.deribit.state === 'disconnected' ? 'Deribit' : null,
+    providerHealth.binance.state === 'stale' || providerHealth.binance.state === 'disconnected' ? 'Binance' : null,
+    providerHealth.coingecko.state === 'stale' || providerHealth.coingecko.state === 'disconnected' ? 'CoinGecko' : null,
+  ].filter(Boolean) as string[];
+
   const selectOptions = options.slice(0, 80);
   if (
     selectedSymbol &&
@@ -94,6 +108,16 @@ export function TelemetryHeader() {
 
   return (
     <header className="border-b border-[var(--border)] bg-[var(--bg-panel)] px-3 py-1.5 select-none">
+      {/* Connection Loss Banner — shown when any public feed goes stale/disconnected */}
+      {isAnyFeedStale && (
+        <div className="bg-[var(--red-muted)] border border-[var(--red-risk)]/50 px-3 py-1.5 flex items-center gap-2 text-[11px] font-mono-num">
+          <OctagonX className="h-3 w-3 text-[var(--red-risk)] animate-pulse" aria-hidden="true" />
+          <span className="text-[var(--red-risk)] font-semibold">
+            MARKET DATA STALE — {staleFeeds.join(', ')}
+          </span>
+          <span className="text-[var(--text-muted)]">prices may be frozen — do not trade on stale data</span>
+        </div>
+      )}
       {/* Row 1: Identity, Prominent Operating Mode, Auth/RBAC Context, Search, Layout, Kill Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">

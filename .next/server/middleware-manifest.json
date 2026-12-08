@@ -10,18 +10,18 @@
       "page": "/",
       "matchers": [
         {
-          "regexp": "^(?:\\/(_next\\/data\\/[^/]{1,}))?(?:\\/((?!_next\\/static|_next\\/image|favicon.ico).*))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$",
-          "originalSource": "/((?!_next/static|_next/image|favicon.ico).*)"
+          "regexp": "^/.*$",
+          "originalSource": "/:path*"
         }
       ],
       "wasm": [],
       "assets": [],
       "env": {
-        "__NEXT_BUILD_ID": "ZdF1z9xnZgXChPXQst1gN",
+        "__NEXT_BUILD_ID": "development",
         "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY": "jrimu6z32vDYoal64DN+IUwtQWRjcp+5yze6UtkWfSs=",
-        "__NEXT_PREVIEW_MODE_ID": "2c182df048227195d6a026bf7c9a99d0",
-        "__NEXT_PREVIEW_MODE_SIGNING_KEY": "7b34c2d0d778a0f9cda8f4ba698be9f06a47cda3c570432e66931456890c2a0a",
-        "__NEXT_PREVIEW_MODE_ENCRYPTION_KEY": "467f697432f1e096f8c8e529639e912440627267c0bf1652db510ac211ad3ccc"
+        "__NEXT_PREVIEW_MODE_ID": "3f0d76876ad569b08d84cfa91131d4f0",
+        "__NEXT_PREVIEW_MODE_SIGNING_KEY": "556454e6146d02bbdc49ac0cda6f46c5fa9f071cac88de733df7d30069726cc2",
+        "__NEXT_PREVIEW_MODE_ENCRYPTION_KEY": "ab92848673ed297c475ab041570c853bda14ee634332b0ae8c05a7c23be582d8"
       }
     }
   },

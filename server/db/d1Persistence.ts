@@ -664,6 +664,7 @@ export async function ensureD1Hydrated(explicitDb?: D1DatabaseLike): Promise<{
           maxCashMarginRatio: Number(r.max_cash_margin_ratio),
           maxDailyLossUsd: Number(r.max_daily_loss_usd),
           maxSpreadBps: Number(r.max_spread_bps),
+          maxPriceCollarBps: Number(r.max_price_collar_bps ?? 100),
           requireManualApprovalLive: asBool(r.require_manual_approval_live),
           updatedBy: String(r.updated_by),
           updatedAt: String(r.updated_at),

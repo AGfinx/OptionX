@@ -477,6 +477,56 @@ export function evaluatePreTradeRisk(params: {
         : 'Account requires manual reconciliation (RECONCILIATION_REQUIRED).',
   });
 
+  // 20. Price collar / max slippage guard — block orders priced too far from mid.
+  // Only enforced when we have a real market reference (bid/ask/mark from feed),
+  // not when falling back to the default spot value.
+  const collarBid = normalizePriceUsd(params.order.marketContext?.bid, spot);
+  const collarAsk = normalizePriceUsd(params.order.marketContext?.ask, spot);
+  const collarMark = params.order.marketContext?.markUsd !== undefined
+    ? params.order.marketContext.markUsd
+    : (collarBid !== undefined && collarAsk !== undefined ? (collarBid + collarAsk) / 2 : undefined);
+  const hasRealMarketRef = collarMark !== undefined || collarBid !== undefined || collarAsk !== undefined;
+  const midRef = collarMark ?? (collarBid !== undefined && collarAsk !== undefined ? (collarBid + collarAsk) / 2 : undefined);
+  const maxCollarBps = limits?.maxPriceCollarBps ?? 100; // default 1% collar
+
+  let orderPx: number | undefined;
+  if (params.order.orderType === 'LIMIT' && params.order.limitPrice) {
+    orderPx = normalizePriceUsd(params.order.limitPrice, spot);
+  } else if (params.order.orderType === 'STOP' && params.order.stopPrice) {
+    orderPx = normalizePriceUsd(params.order.stopPrice, spot);
+  } else {
+    orderPx = midRef ?? spot; // MARKET orders price at mid
+  }
+
+  let collarDevBps = 0;
+  let collarOk = true;
+  let collarReason: string | undefined;
+  if (hasRealMarketRef && midRef && midRef > 0 && orderPx !== undefined) {
+    collarDevBps = Math.abs((orderPx - midRef) / midRef) * 10_000;
+    collarOk = collarDevBps <= maxCollarBps;
+    if (!collarOk) {
+      collarReason = `Order price deviates ${collarDevBps.toFixed(1)} bps from mid ${midRef.toFixed(2)} (max collar ${maxCollarBps} bps).`;
+    }
+  } else if (!hasRealMarketRef) {
+    collarOk = true; // No real market reference — skip collar enforcement, pass through
+    collarReason = undefined;
+  } else if (!midRef) {
+    collarOk = false;
+    collarReason = 'No mid reference price available; cannot validate price collar.';
+  }
+
+  // Price collar is a guardrail (warn) rather than a hard block for LIMIT/STOP orders,
+  // since the client explicitly sets the price. MARKET orders price at mid (dev=0) so always pass.
+  pushCheck({
+    name: 'price_collar',
+    code: 'PRICE_COLLAR_VIOLATION',
+    field: params.order.orderType === 'LIMIT' ? 'limitPrice' : params.order.orderType === 'STOP' ? 'stopPrice' : 'marketPrice',
+    status: collarOk ? 'pass' : 'warn',
+    value: orderPx !== undefined ? orderPx.toFixed(4) : 'N/A',
+    limit: `${maxCollarBps} bps`,
+    reason: collarReason,
+  });
+
   const approved = errors.length === 0;
   const requiresApproval =
     mode === 'CONTROLLED_LIVE_TRADING' &&

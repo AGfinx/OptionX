@@ -244,6 +244,39 @@ export function RiskView() {
                         </div>
                       </div>
 
+                      {/* Paper P&L Summary Strip */}
+                      <div className="rounded border border-[var(--border)] bg-[var(--bg-base)] p-2 space-y-1">
+                        <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                          Paper Account P&L Summary
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)] uppercase">Realized</div>
+                            <div className={`font-mono-num text-[11px] ${(account.realizedPnlUsd ?? 0) >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'}`}>
+                              {formatSignedUsd(account.realizedPnlUsd ?? 0)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)] uppercase">Unrealized</div>
+                            <div className={`font-mono-num text-[11px] ${(account.unrealizedPnlUsd ?? 0) >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'}`}>
+                              {formatSignedUsd(account.unrealizedPnlUsd ?? 0)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)] uppercase">Daily</div>
+                            <div className={`font-mono-num text-[11px] ${account.dailyPnlUsd >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'}`}>
+                              {formatSignedUsd(account.dailyPnlUsd)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)] uppercase">Total</div>
+                            <div className={`font-mono-num text-[11px] font-bold ${(account.realizedPnlUsd ?? 0) + (account.unrealizedPnlUsd ?? 0) >= 0 ? 'text-[var(--green-profit)]' : 'text-[var(--red-risk)]'}`}>
+                              {formatSignedUsd((account.realizedPnlUsd ?? 0) + (account.unrealizedPnlUsd ?? 0))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
                       {/* Position Concentration / Largest Exposures */}
                       {sortedExposures.length > 0 && (
                         <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 space-y-1">

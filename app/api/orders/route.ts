@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withD1Mutation, withD1Read } from '@/server/db/d1Persistence';
 import { checkCsrfAndRateLimit, getRequestContext } from '@/server/http/apiContext';
+import { apiError } from '@/server/http/apiError';
 import {
   createAndSubmitOrder,
   listOrdersForOrg,
+  previewPaperOrder,
 } from '@/server/oms/orderService';
 import { CreateOrderRequestSchema } from '@/server/types/domain';
 
@@ -19,27 +21,57 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   return withD1Mutation(async () => {
+    const { correlationId } = getRequestContext(req);
+
     const blocked = checkCsrfAndRateLimit(req, 'orders-create', 40);
     if (blocked) return blocked;
 
-    const { user, session, correlationId } = getRequestContext(req);
+    const { user, session } = getRequestContext(req);
     if (!user || !session) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+      return apiError({
+        code: 'UNAUTHENTICATED',
+        message: 'Authentication required',
+        status: 401,
+        correlationId,
+      });
     }
     if (!session.mfaVerified) {
-      return NextResponse.json({ error: 'MFA verification required for order actions' }, { status: 403 });
+      return apiError({
+        code: 'FORBIDDEN',
+        message: 'MFA verification required for order actions',
+        status: 403,
+        correlationId,
+      });
     }
 
     const body = (await req.json().catch(() => null)) as unknown;
     const parsed = CreateOrderRequestSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json(
-        { error: 'Invalid order payload', issues: parsed.error.issues },
-        { status: 400 }
-      );
+      return apiError({
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid order payload',
+        status: 400,
+        correlationId,
+        field: parsed.error.issues.map((i) => i.path.join('.')).join(','),
+      });
     }
 
+    const isDryRun = req.nextUrl.searchParams.get('dry-run') === 'true';
+
     try {
+      if (isDryRun) {
+        const preview = await previewPaperOrder({
+          user,
+          request: parsed.data,
+          correlationId,
+        });
+        return NextResponse.json({
+          ...preview,
+          dryRun: true,
+          disclosure: preview.disclosure + ' This was a dry-run simulation. No order was created.',
+        }, { status: 200 });
+      }
+
       const result = await createAndSubmitOrder({
         user,
         request: parsed.data,
@@ -48,10 +80,12 @@ export async function POST(req: NextRequest) {
       const status = result.order.status === 'REJECTED' ? 422 : 201;
       return NextResponse.json(result, { status });
     } catch (err) {
-      return NextResponse.json(
-        { error: err instanceof Error ? err.message : 'Order submission failed' },
-        { status: 400 }
-      );
+      return apiError({
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : 'Order submission failed',
+        status: 400,
+        correlationId,
+      });
     }
   });
 }
