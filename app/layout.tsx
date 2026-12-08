@@ -14,6 +14,11 @@ export const metadata: Metadata = {
   title: 'OptionX — Simulated Volatility Arbitrage & AI Option Pricing Cockpit',
   description:
     'Institutional-grade simulated & research-only frontend on OptionX for HyperIV 3D volatility surfaces, OPHR multi-agent hedging, pricing arbitrage analytics, and stress margin monitoring.',
+  icons: {
+    icon: '/optionx-logo-mark.png',
+    shortcut: '/optionx-logo-mark.png',
+    apple: '/optionx-logo-mark.png',
+  },
 };
 
 export default function RootLayout({
