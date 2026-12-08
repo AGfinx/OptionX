@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CandlestickSeries,
   ColorType,
@@ -65,6 +65,69 @@ const EMPTY_VOLUME: VolumePoint[] = [];
 const EMPTY_LINES: LineSeriesInput[] = [];
 const EMPTY_MARKERS: ChartMarker[] = [];
 
+// Browser-prefixed Fullscreen API fallbacks. The fullscreen request is made on
+// the chart's container wrapper so the chart, toolbar, and legend all expand
+// together and stay usable while fullscreen.
+const requestFullscreen = (el: Element): Promise<void> => {
+  const request =
+    el.requestFullscreen ??
+    prefixedElementMethod(el, 'webkitRequestFullscreen') ??
+    prefixedElementMethod(el, 'mozRequestFullScreen') ??
+    prefixedElementMethod(el, 'msRequestFullscreen');
+  if (request) {
+    return request.call(el) as Promise<void>;
+  }
+  return Promise.reject(new Error('Fullscreen API is not available'));
+};
+
+const exitFullscreenDocument = (): Promise<void> => {
+  const exit =
+    document.exitFullscreen ??
+    prefixedDocumentMethod('webkitExitFullscreen') ??
+    prefixedDocumentMethod('mozCancelFullScreen') ??
+    prefixedDocumentMethod('msExitFullscreen');
+  if (exit) {
+    return exit.call(document) as Promise<void>;
+  }
+  return Promise.reject(new Error('Fullscreen API is not available'));
+};
+
+const prefixedElementMethod = (
+  el: Element,
+  name: 'webkitRequestFullscreen' | 'mozRequestFullScreen' | 'msRequestFullscreen'
+): (() => Promise<void>) | undefined => {
+  const method = (el as unknown as Record<string, unknown>)[name];
+  return typeof method === 'function'
+    ? (method as unknown as (() => Promise<void>))
+    : undefined;
+};
+
+const prefixedDocumentMethod = (
+  name: 'webkitExitFullscreen' | 'mozCancelFullScreen' | 'msExitFullscreen'
+): (() => Promise<void>) | undefined => {
+  const method = (document as unknown as Record<string, unknown>)[name];
+  return typeof method === 'function'
+    ? (method as unknown as (() => Promise<void>))
+    : undefined;
+};
+
+const fullscreenElement = (): Element | null => {
+  const doc = document as unknown as Record<string, unknown>;
+  return (
+    (doc.fullscreenElement ??
+      doc.webkitFullscreenElement ??
+      doc.mozFullScreenElement ??
+      doc.msFullscreenElement) as Element | null
+  );
+};
+
+const FULLSCREEN_CHANGE_EVENTS: ReadonlyArray<string> = [
+  'fullscreenchange',
+  'webkitfullscreenchange',
+  'mozfullscreenchange',
+  'MSFullscreenChange',
+];
+
 export function TradingChart({
   symbol,
   mode,
@@ -85,7 +148,9 @@ export function TradingChart({
   onMarkerSelect,
 }: TradingChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const rafRef = useRef<number | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const lineSeriesMapRef = useRef<Map<string, ISeriesApi<'Line'>>>(new Map());
@@ -100,7 +165,7 @@ export function TradingChart({
 
   const [activeIndicators, setActiveIndicators] = useState<IndicatorId[]>(['EMA_12']);
   const [showVolume, setShowVolume] = useState(true);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => !!fullscreenElement());
   const [chartInitError, setChartInitError] = useState<string | null>(null);
   const [selectedMarker, setSelectedMarker] = useState<ChartMarker | null>(null);
 
@@ -244,6 +309,56 @@ export function TradingChart({
     };
   }, [candles, lines, volume]);
 
+  // Resize the lightweight-charts instance to match the chart container's
+  // current box. Used after entering/exiting fullscreen and on viewport or
+  // orientation changes; scheduled via rAF so the DOM has settled first.
+  const scheduleResize = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+    }
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const chart = chartRef.current;
+      const el = containerRef.current;
+      if (!chart || !el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        chart.applyOptions({
+          width: Math.floor(rect.width),
+          height: Math.floor(rect.height),
+        });
+      }
+    });
+  }, []);
+
+  const enterFullscreen = useCallback(async () => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    try {
+      await requestFullscreen(el);
+    } catch {
+      // Fall back to an inline expanded layout when the Fullscreen API is
+      // unavailable (e.g. a restricted iframe) so the UI still expands.
+      setIsFullscreen(true);
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(async () => {
+    try {
+      await exitFullscreenDocument();
+    } catch {
+      setIsFullscreen(false);
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (isFullscreen) {
+      void exitFullscreen();
+    } else {
+      void enterFullscreen();
+    }
+  }, [isFullscreen, enterFullscreen, exitFullscreen]);
+
   // Create chart ONCE on mount + ResizeObserver + clean dispose on unmount
   useEffect(() => {
     const el = containerRef.current;
@@ -377,10 +492,41 @@ export function TradingChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Resize height on fullscreen toggle without recreating chart
+  // Keep the fullscreen element styled in sync with the document's fullscreen
+  // state (covers Escape) and resize the chart on fullscreen changes, window
+  // resizes, and orientation changes.
   useEffect(() => {
-    chartRef.current?.applyOptions({ height: isFullscreen ? 480 : 320 });
-  }, [isFullscreen]);
+    const handleFullscreenChange = () => {
+      const next = !!fullscreenElement();
+      setIsFullscreen(next);
+      scheduleResize();
+    };
+
+    for (const eventName of FULLSCREEN_CHANGE_EVENTS) {
+      document.addEventListener(eventName, handleFullscreenChange);
+    }
+
+    const handleWindowResize = () => {
+      scheduleResize();
+    };
+    window.addEventListener('resize', handleWindowResize);
+    window.addEventListener('orientationchange', handleWindowResize);
+
+    // Measure once after mount so the chart matches the initial container size.
+    scheduleResize();
+
+    return () => {
+      for (const eventName of FULLSCREEN_CHANGE_EVENTS) {
+        document.removeEventListener(eventName, handleFullscreenChange);
+      }
+      window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('orientationchange', handleWindowResize);
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [scheduleResize]);
 
   // Update series data in-place without recreating the chart instance
   useEffect(() => {
@@ -526,9 +672,19 @@ export function TradingChart({
 
   return (
     <div
-      className={`rounded border border-[var(--border)] bg-[var(--bg-panel)] p-2.5 space-y-2 ${
-        isFullscreen ? 'fixed inset-3 z-40 shadow-2xl flex flex-col' : ''
-      }`}
+      ref={wrapperRef}
+      data-testid="optionx-chart-wrapper"
+      className={[
+        'relative z-10 space-y-2',
+        isFullscreen
+          ? 'fixed inset-0 z-50 p-0 border-0 rounded-none overflow-hidden max-w-none bg-[var(--bg-panel)] flex flex-col shadow-2xl'
+          : 'rounded border border-[var(--border)] bg-[var(--bg-panel)] p-2.5',
+      ].join(' ')}
+      style={
+        isFullscreen
+          ? { width: '100vw', height: '100vh', margin: 0 }
+          : undefined
+      }
     >
       <ChartDataStatus
         status={status}
@@ -549,7 +705,7 @@ export function TradingChart({
         onToggleIndicator={handleToggleIndicator}
         onToggleVolume={() => setShowVolume((v) => !v)}
         onResetView={handleResetView}
-        onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+        onToggleFullscreen={toggleFullscreen}
       />
 
       <ChartLegend
@@ -578,9 +734,11 @@ export function TradingChart({
       ) : null}
       <div
         ref={containerRef}
-        className={`w-full rounded border border-[var(--border-subtle)] overflow-hidden ${
-          isFullscreen ? 'flex-1 min-h-[420px]' : 'h-[320px]'
-        } ${chartInitError || !hasRenderableData ? 'hidden' : ''}`}
+        className={[
+          'w-full rounded border border-[var(--border-subtle)] overflow-hidden',
+          chartInitError || !hasRenderableData ? 'hidden' : '',
+          isFullscreen ? 'flex-1 min-h-[200px]' : 'h-[320px]',
+        ].filter(Boolean).join(' ')}
         aria-label={`${symbol} interactive financial chart (${modeLabelMap[mode]})`}
       />
 

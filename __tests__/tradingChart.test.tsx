@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UTCTimestamp } from 'lightweight-charts';
 import {
   formatDisplayTime,
@@ -413,5 +413,230 @@ describe('TradingView Lightweight Charts integration, adapters & safety', () => 
         expect(content).not.toMatch(/\/api\/orders|submitOrder|placeOrder/);
       }
     }
+  });
+});
+
+describe('TradingChart fullscreen (Fullscreen API)', () => {
+  const mockRequestFs = vi.fn(() => Promise.resolve());
+  const mockExitFs = vi.fn(() => Promise.resolve());
+
+  const baseCandles = Array.from({ length: 15 }, (_, i) => ({
+    time: (1796290000 + i * 3600) as UTCTimestamp,
+    open: 52000 + i * 10,
+    high: 52050 + i * 10,
+    low: 51950 + i * 10,
+    close: 52020 + i * 10,
+  }));
+
+  const renderChart = () =>
+    render(
+      <TradingChart
+        symbol="BTCUSDT"
+        mode="price"
+        interval="1h"
+        source="Binance Public OHLCV"
+        operatingModeLabel="READ-ONLY MODE"
+        candles={baseCandles}
+        volume={baseCandles.map((c) => ({
+          time: c.time,
+          value: 100,
+          color: 'rgba(0,200,83,0.45)',
+        }))}
+        status="live"
+      />
+    );
+
+  const rectOf = (width: number, height: number) =>
+    ({
+      width,
+      height,
+      left: 0,
+      top: 0,
+      right: width,
+      bottom: height,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as unknown as DOMRect);
+
+  const setFullscreenElement = (el: Element | null) => {
+    Object.defineProperty(document, 'fullscreenElement', {
+      get: () => el,
+      configurable: true,
+    });
+  };
+
+  const simulateFullscreenChange = (el: Element | null) => {
+    setFullscreenElement(el);
+    act(() => {
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(HTMLDivElement.prototype, 'requestFullscreen', {
+      value: mockRequestFs,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(document, 'exitFullscreen', {
+      value: mockExitFs,
+      writable: true,
+      configurable: true,
+    });
+    setFullscreenElement(null);
+  });
+
+  afterEach(() => {
+    mockRequestFs.mockClear();
+    mockExitFs.mockClear();
+    setFullscreenElement(null);
+  });
+
+  it('enters fullscreen on the chart container, expands to the viewport, and switches the button to "Exit fullscreen"', async () => {
+    renderChart();
+
+    const wrapper = document.querySelector<HTMLElement>('[data-testid="optionx-chart-wrapper"]');
+    expect(wrapper).toBeInTheDocument();
+
+    const container = screen.getByLabelText(
+      'BTCUSDT interactive financial chart (Spot OHLCV)'
+    );
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(rectOf(1920, 1080));
+
+    const enterButton = screen.getByRole('button', { name: 'Enter fullscreen' });
+    expect(enterButton.querySelector('svg')?.classList.contains('lucide-maximize-2')).toBe(true);
+
+    fireEvent.click(enterButton);
+    expect(mockRequestFs).toHaveBeenCalledTimes(1);
+    // requestFullscreen is invoked as a method on the element, so the element
+    // is recorded as the call instance (`this` context).
+    expect(mockRequestFs.mock.instances[0]).toBe(wrapper);
+
+    simulateFullscreenChange(wrapper!);
+
+    await waitFor(() => {
+      const exitButton = screen.getByRole('button', { name: 'Exit fullscreen' });
+      expect(exitButton).toBeInTheDocument();
+      expect(exitButton.querySelector('svg')?.classList.contains('lucide-minimize-2')).toBe(true);
+    });
+    expect(screen.queryByRole('button', { name: 'Enter fullscreen' })).not.toBeInTheDocument();
+
+    // The wrapper fills the viewport and drops restrictive constraints.
+    expect(wrapper!.style.width).toBe('100vw');
+    expect(wrapper!.style.height).toBe('100vh');
+
+    // The chart is resized to the fullscreen container dimensions.
+    await waitFor(() =>
+      expect(mockApplyOptions).toHaveBeenLastCalledWith({ width: 1920, height: 1080 })
+    );
+  });
+
+  it('exits fullscreen via the button and via Escape, restoring the original layout', async () => {
+    renderChart();
+
+    const wrapper = document.querySelector<HTMLElement>('[data-testid="optionx-chart-wrapper"]')!;
+    const container = screen.getByLabelText(
+      'BTCUSDT interactive financial chart (Spot OHLCV)'
+    );
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(rectOf(1920, 1080));
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue(rectOf(300, 320));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enter fullscreen' }));
+    simulateFullscreenChange(wrapper);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeInTheDocument()
+    );
+
+    // Exit via the button -> document.exitFullscreen is invoked.
+    fireEvent.click(screen.getByRole('button', { name: 'Exit fullscreen' }));
+    expect(mockExitFs).toHaveBeenCalledTimes(1);
+    simulateFullscreenChange(null);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeInTheDocument()
+    );
+    expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).not.toBeInTheDocument();
+
+    // Exit via Escape -> fullscreenchange with no fullscreen element, no exit API call.
+    fireEvent.click(screen.getByRole('button', { name: 'Enter fullscreen' }));
+    simulateFullscreenChange(wrapper);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeInTheDocument()
+    );
+    simulateFullscreenChange(null);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeInTheDocument()
+    );
+    expect(mockExitFs).toHaveBeenCalledTimes(1);
+
+    // Back in normal layout: viewport constraints removed and chart restored.
+    expect(wrapper.style.width).toBe('');
+    expect(wrapper.style.height).toBe('');
+  });
+
+  it('resizes the chart when the window resizes or orientation changes while fullscreen', async () => {
+    renderChart();
+
+    const wrapper = document.querySelector<HTMLElement>('[data-testid="optionx-chart-wrapper"]')!;
+    const container = screen.getByLabelText(
+      'BTCUSDT interactive financial chart (Spot OHLCV)'
+    );
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(rectOf(1920, 1080));
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue(rectOf(1920, 1080));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enter fullscreen' }));
+    simulateFullscreenChange(wrapper);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeInTheDocument()
+    );
+
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(rectOf(1600, 900));
+    act(() => window.dispatchEvent(new Event('resize')));
+    await waitFor(() =>
+      expect(mockApplyOptions).toHaveBeenLastCalledWith({ width: 1600, height: 900 })
+    );
+
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(rectOf(1200, 700));
+    act(() => window.dispatchEvent(new Event('orientationchange')));
+    await waitFor(() =>
+      expect(mockApplyOptions).toHaveBeenLastCalledWith({ width: 1200, height: 700 })
+    );
+  });
+
+  it('cleans up the ResizeObserver, animation frame, and listeners on unmount', () => {
+    const originalResizeObserver = (globalThis as unknown as Record<string, unknown>)
+      .ResizeObserver;
+    const disconnectSpy = vi.fn();
+    class FakeResizeObserver {
+      disconnect = disconnectSpy;
+      observe = vi.fn();
+      unobserve = vi.fn();
+      constructor() {}
+    }
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver =
+      FakeResizeObserver as unknown as typeof ResizeObserver;
+
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame');
+    const { unmount } = renderChart();
+
+    // Mount schedules one frame; the first window resize cancels it.
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    unmount();
+
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    expect(cancelSpy).toHaveBeenCalledTimes(2); // cancels the pending resize frame too
+
+    // No listeners remain after unmount: resizing does not touch the chart.
+    const callsBefore = mockApplyOptions.mock.calls.length;
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(mockApplyOptions.mock.calls.length).toBe(callsBefore);
+    expect(cancelSpy).toHaveBeenCalledTimes(2);
+
+    cancelSpy.mockRestore();
+    (globalThis as unknown as Record<string, unknown>).ResizeObserver = originalResizeObserver;
   });
 });

@@ -157,7 +157,7 @@ export function ChartToolbar({
         <button
           type="button"
           onClick={onToggleFullscreen}
-          aria-label={isFullscreen ? 'Exit focus mode' : 'Enter focus mode'}
+          aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
           className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-base)] px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--cyan-hyperiv)]"
         >
           {isFullscreen ? (
