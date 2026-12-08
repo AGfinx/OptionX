@@ -33,12 +33,16 @@ import {
   type ScalarPoint,
 } from '@/components/charts/indicators';
 import { ChartToolbar } from '@/components/charts/ChartToolbar';
+import { ChartDrawingTools } from '@/components/charts/ChartDrawingTools';
+import { ChartDrawingOverlay } from '@/components/charts/ChartDrawingOverlay';
+import { useDrawingStore } from '@/lib/charts/drawingStore';
 import { ChartLegend, type CrosshairLegendState } from '@/components/charts/ChartLegend';
 import { ChartEmptyState } from '@/components/charts/ChartEmptyState';
 import {
   ChartDataStatus,
   type ChartFeedStatus,
 } from '@/components/charts/ChartDataStatus';
+import { usePlatformStore } from '@/state/usePlatformStore';
 
 export type TradingChartProps = {
   symbol: string;
@@ -166,12 +170,30 @@ export function TradingChart({
   const [activeIndicators, setActiveIndicators] = useState<IndicatorId[]>(['EMA_12']);
   const [showVolume, setShowVolume] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(() => !!fullscreenElement());
+  const [chartApi, setChartApi] = useState<IChartApi | null>(null);
+  const [priceApi, setPriceApi] = useState<ISeriesApi<'Candlestick'> | null>(null);
   const [chartInitError, setChartInitError] = useState<string | null>(null);
   const [selectedMarker, setSelectedMarker] = useState<ChartMarker | null>(null);
 
   const [hoverCrosshair, setHoverCrosshair] = useState<CrosshairLegendState | null>(
     null
   );
+
+  const session = usePlatformStore((s) => s.session);
+  const chartId = `drawings:${session?.orgId ?? 'anon'}:${symbol}:${interval}`;
+
+  const activeTool = useDrawingStore((s) => s.activeTool);
+  const selectedId = useDrawingStore((s) => s.selectedId);
+  const drawingsCount = useDrawingStore((s) => s.drawings.length);
+  const dcColor = useDrawingStore((s) => s.color);
+  const dcLineWidth = useDrawingStore((s) => s.lineWidth);
+  const dcLineStyle = useDrawingStore((s) => s.lineStyle);
+  const setActiveTool = useDrawingStore((s) => s.setActiveTool);
+  const deleteDrawing = useDrawingStore((s) => s.deleteDrawing);
+  const clearDrawings = useDrawingStore((s) => s.clearDrawings);
+  const undo = useDrawingStore((s) => s.undo);
+  const redo = useDrawingStore((s) => s.redo);
+  const setDrawingStyle = useDrawingStore((s) => s.setDrawingStyle);
 
   // Base scalar series for indicator calculation (from real OHLC closes or primary line)
   const baseScalarPoints: ScalarPoint[] = useMemo(() => {
@@ -414,6 +436,7 @@ export function TradingChart({
     }
 
     chartRef.current = chart;
+    setChartApi(chart);
     const lineMap = lineSeriesMapRef.current;
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
@@ -425,6 +448,7 @@ export function TradingChart({
       wickDownColor: '#FF1744',
     });
     candleSeriesRef.current = candleSeries;
+    setPriceApi(candleSeries);
     markersApiRef.current = createSeriesMarkers(candleSeries, []);
     markerTargetRef.current = candleSeries;
 
@@ -719,6 +743,23 @@ export function TradingChart({
         indicatorNotes={indicatorOutputs.notes}
       />
 
+      <ChartDrawingTools
+        activeTool={activeTool}
+        setActiveTool={setActiveTool}
+        selectedId={selectedId}
+        drawingsCount={drawingsCount}
+        onDeleteSelected={() => {
+          if (selectedId !== null) deleteDrawing(selectedId);
+        }}
+        onClearAll={clearDrawings}
+        onUndo={undo}
+        onRedo={redo}
+        color={dcColor}
+        lineWidth={dcLineWidth}
+        lineStyle={dcLineStyle}
+        onSetStyle={setDrawingStyle}
+      />
+
       {chartInitError ? (
         <ChartEmptyState
           symbol={symbol}
@@ -735,12 +776,20 @@ export function TradingChart({
       <div
         ref={containerRef}
         className={[
-          'w-full rounded border border-[var(--border-subtle)] overflow-hidden',
+          'relative w-full rounded border border-[var(--border-subtle)] overflow-hidden',
           chartInitError || !hasRenderableData ? 'hidden' : '',
           isFullscreen ? 'flex-1 min-h-[200px]' : 'h-[320px]',
         ].filter(Boolean).join(' ')}
         aria-label={`${symbol} interactive financial chart (${modeLabelMap[mode]})`}
-      />
+      >
+        {/* Transparent drawing layer positioned on top of the Lightweight Charts canvas. */}
+        <ChartDrawingOverlay
+          containerRef={containerRef}
+          chartApi={chartApi}
+          priceApi={priceApi}
+          chartId={chartId}
+        />
+      </div>
 
       {/* Real Markers Strip (clickable for details without inventing live executions) */}
       {markers.length > 0 && (
