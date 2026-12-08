@@ -1,5 +1,7 @@
 'use client';
 
+import Image from 'next/image';
+import Link from 'next/link';
 import React, { useEffect, useRef } from 'react';
 import {
   Activity,
@@ -121,14 +123,24 @@ export function TelemetryHeader() {
       {/* Row 1: Identity, Prominent Operating Mode, Auth/RBAC Context, Search, Layout, Kill Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 pr-2 border-r border-[var(--border)]">
-            <span className="inline-flex h-5 w-5 items-center justify-center rounded border border-[var(--cyan-hyperiv)]/60 bg-[var(--cyan-muted)] text-[11px] font-bold text-[var(--cyan-hyperiv)] font-mono-num">
-              OX
-            </span>
-            <span className="font-semibold tracking-tight text-sm text-[var(--text-primary)]">
+          <Link
+            href="/"
+            aria-label="OptionX Dashboard"
+            className="flex items-center gap-2 pr-2 border-r border-[var(--border)] shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--cyan-hyperiv)] rounded-sm"
+          >
+            <Image
+              src="/optionx-logo-mark.png"
+              alt="OptionX logo"
+              width={32}
+              height={32}
+              unoptimized
+              priority
+              className="h-[28px] w-[28px] sm:h-[32px] sm:w-[32px] object-contain shrink-0"
+            />
+            <span className="hidden sm:inline font-semibold tracking-tight text-sm text-[var(--text-primary)]">
               OptionX
             </span>
-          </div>
+          </Link>
 
           {/* Prominent Operating Mode Badge */}
           <StatusBadge label={displayModeLabel} tone={modeTone} compact />

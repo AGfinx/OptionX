@@ -3,6 +3,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCockpitStore } from '@/state/useCockpitStore';
 import { KillSwitchDialog } from '@/components/shell/KillSwitchDialog';
+import { SidebarNav } from '@/components/shell/SidebarNav';
+import { TelemetryHeader } from '@/components/shell/TelemetryHeader';
 import { DashboardView } from '@/components/telemetry/DashboardView';
 import { HyperIvStudioView } from '@/components/surfaces/HyperIvStudioView';
 import { OphrView } from '@/components/agents/OphrView';
@@ -144,5 +146,26 @@ describe('HyperIV Real Public Data UI Flows', () => {
     fireEvent.change(screen.getByPlaceholderText('HALT'), { target: { value: 'HALT' } });
     fireEvent.click(screen.getByRole('button', { name: /ENGAGE HALTED STATE/i }));
     expect(useCockpitStore.getState().isHalted).toBe(true);
+  });
+
+  it('renders /optionx-logo-mark.png with accessible alt text and wordmarks in header and sidebar', () => {
+    render(
+      <>
+        <TelemetryHeader />
+        <SidebarNav />
+      </>
+    );
+
+    const logos = screen.getAllByAltText('OptionX logo');
+    expect(logos).toHaveLength(2);
+    for (const logo of logos) {
+      expect(logo.getAttribute('src')).toBe('/optionx-logo-mark.png');
+    }
+
+    expect(screen.getByRole('link', { name: 'OptionX Dashboard' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'OptionX Navigation Home' })).toBeInTheDocument();
+    expect(screen.getByText('OptionX')).toBeInTheDocument();
+    expect(screen.getByText('OPTIONX')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Dashboard 1$/i })).toBeInTheDocument();
   });
 });

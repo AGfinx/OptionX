@@ -1,19 +1,5 @@
 {
-  "/api/stream/route": "app/api/stream/route.js",
-  "/api/auth/login/route": "app/api/auth/login/route.js",
   "/api/auth/session/route": "app/api/auth/session/route.js",
-  "/api/orders/route": "app/api/orders/route.js",
-  "/api/portfolio/route": "app/api/portfolio/route.js",
-  "/api/auth/sessions/route": "app/api/auth/sessions/route.js",
-  "/api/strategies/route": "app/api/strategies/route.js",
-  "/api/paper/audit-events/route": "app/api/paper/audit-events/route.js",
-  "/api/auth/mfa/route": "app/api/auth/mfa/route.js",
-  "/api/system/mode/route": "app/api/system/mode/route.js",
-  "/api/paper/orders/route": "app/api/paper/orders/route.js",
-  "/page": "app/page.js",
-  "/hyperiv/page": "app/hyperiv/page.js",
-  "/ophr/page": "app/ophr/page.js",
-  "/pricing/page": "app/pricing/page.js",
-  "/risk/page": "app/risk/page.js",
-  "/diagnostics/page": "app/diagnostics/page.js"
+  "/api/stream/route": "app/api/stream/route.js",
+  "/page": "app/page.js"
 }
