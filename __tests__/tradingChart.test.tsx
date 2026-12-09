@@ -627,7 +627,8 @@ describe('TradingChart fullscreen (Fullscreen API)', () => {
     unmount();
 
     expect(mockRemove).toHaveBeenCalledTimes(1);
-    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    // Chart + drawing overlay each create a ResizeObserver; both disconnect.
+    expect(disconnectSpy).toHaveBeenCalledTimes(2);
     expect(cancelSpy).toHaveBeenCalledTimes(2); // cancels the pending resize frame too
 
     // No listeners remain after unmount: resizing does not touch the chart.

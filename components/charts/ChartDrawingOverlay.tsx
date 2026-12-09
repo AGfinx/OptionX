@@ -12,6 +12,7 @@ import {
   type ChartAnchor,
   type ChartDrawing,
   type DrawingToolMode,
+  type DrawingType,
   defaultStyleFor,
   generateId,
   isComplete,
@@ -69,7 +70,6 @@ export function ChartDrawingOverlay({
   const svgRef = useRef<SVGSVGElement>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
   const priceApiRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
   const rafRef = useRef<number | null>(null);
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<DragState>({
@@ -109,20 +109,25 @@ export function ChartDrawingOverlay({
   } = useDrawingStore();
 
   // --- sizing ---------------------------------------------------------
-  const setSizeFromContainer = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    setSize({ width: el.clientWidth, height: el.clientHeight });
-  }, [containerRef]);
+  // Dimensions are read directly from the container ref on every render so the
+  // overlay is immediately synchronized with the container size (including the
+  // initial mount). The ResizeObserver below only forces a re-render when the
+  // container is resized after mount.
+  const [, forceResize] = useState(0);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    setSizeFromContainer();
-    const ro = new ResizeObserver(setSizeFromContainer);
+    const ro = new ResizeObserver(() => {
+      forceResize((n) => n + 1);
+    });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [containerRef, setSizeFromContainer]);
+  }, [containerRef]);
+
+  const containerEl = containerRef.current;
+  const width = containerEl?.clientWidth ?? 0;
+  const height = containerEl?.clientHeight ?? 0;
 
   // --- chart coordinate conversion subscriptions (zoom / pan) ---------
   useEffect(() => {
@@ -136,9 +141,17 @@ export function ChartDrawingOverlay({
         });
       }
     };
-    timeScale.subscribeVisibleTimeRangeChange(onChange);
+    const subscribeTime =
+      typeof timeScale.subscribeVisibleTimeRangeChange === 'function';
+    const unsubscribeTime =
+      typeof timeScale.unsubscribeVisibleTimeRangeChange === 'function';
+    if (subscribeTime) {
+      timeScale.subscribeVisibleTimeRangeChange(onChange);
+    }
     return () => {
-      timeScale.unsubscribeVisibleTimeRangeChange(onChange);
+      if (unsubscribeTime) {
+        timeScale.unsubscribeVisibleTimeRangeChange(onChange);
+      }
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -219,8 +232,6 @@ export function ChartDrawingOverlay({
   }, [setActiveTool, deleteDrawing, undo, redo]);
 
   // --- helpers --------------------------------------------------------
-  const width = size.width;
-  const height = size.height;
   const ready = Boolean(chartApi && priceApi && width > 0 && height > 0);
 
   const pointsForDrawing = useCallback(
@@ -271,16 +282,26 @@ export function ChartDrawingOverlay({
   const svgPoint = useCallback(
     (clientX: number, clientY: number): { x: number; y: number } | null => {
       const svg = svgRef.current;
-      if (!svg) return null;
-      const ctm = svg.getScreenCTM();
-      if (!ctm) return null;
-      const pt = svg.createSVGPoint();
-      pt.x = clientX;
-      pt.y = clientY;
-      const screen = pt.matrixTransform(ctm.inverse());
-      return { x: screen.x, y: screen.y };
+      const el = containerRef.current;
+      if (!svg || !el) return null;
+      // The overlay SVG sits absolutely at the container's top-left corner, so
+      // client coordinates offset by the container's bounding rect give svg
+      // coordinates. This avoids relying on SVG CTM (unavailable in jsdom).
+      const rect = el.getBoundingClientRect();
+      // eslint-disable-next-line no-console
+      console.log(
+        '[overlay] svgPoint clientX=',
+        clientX,
+        'clientY=',
+        clientY,
+        'rect.left=',
+        rect.left,
+        'rect.top=',
+        rect.top
+      );
+      return { x: clientX - rect.left, y: clientY - rect.top };
     },
-    []
+    [containerRef]
   );
 
   const hitAnchor = useCallback(
@@ -346,11 +367,24 @@ export function ChartDrawingOverlay({
   // --- pointer events -------------------------------------------------
   const startCreate = useCallback(
     (clientX: number, clientY: number) => {
-      if (!ready || !chartApi) return;
+      if (!ready || !chartApiRef.current) return;
       const sp = svgPoint(clientX, clientY);
       if (!sp) return;
       const t = timeFromScreen(chartApiRef.current!, sp.x);
       const p = priceFromScreen(priceApiRef.current!, sp.y);
+      // eslint-disable-next-line no-console
+      console.log(
+        '[overlay] startCreate sp=',
+        sp,
+        't=',
+        t,
+        'p=',
+        p,
+        'chartApiRef=',
+        !!chartApiRef.current,
+        'priceApiRef=',
+        !!priceApiRef.current
+      );
       if (t === null || p === null) return;
       const anchor: ChartAnchor = { time: t, price: p };
       const style = defaultStyleFor();
@@ -393,7 +427,9 @@ export function ChartDrawingOverlay({
       e.stopPropagation();
       const svg = svgRef.current;
       if (!svg) return;
-      svg.setPointerCapture(e.pointerId);
+      if (typeof svg.setPointerCapture === 'function') {
+        svg.setPointerCapture(e.pointerId);
+      }
 
       const sp = svgPoint(e.clientX, e.clientY);
       if (!sp) return;
@@ -416,7 +452,9 @@ export function ChartDrawingOverlay({
       const hit = findHitDrawing(sp.x, sp.y);
       if (!hit) {
         // Empty area: release the overlay so the chart can pan.
-        svg.releasePointerCapture(e.pointerId);
+        if (typeof svg.releasePointerCapture === 'function') {
+          svg.releasePointerCapture(e.pointerId);
+        }
         svg.style.pointerEvents = 'none';
         const restore = () => {
           if (svgRef.current) svgRef.current.style.pointerEvents = 'auto';
@@ -600,7 +638,12 @@ export function ChartDrawingOverlay({
         const content = drawing.text || 'Text';
         const boxWidth = Math.max(44, content.length * 6 + 12);
         elements.push(
-          <g key={drawing.id} className="optionx-drawing" transform={`translate(${pts[0]!.x},${pts[0]!.y})`}>
+          <g
+            key={drawing.id}
+            data-drawing-id={drawing.id}
+            className="optionx-drawing"
+            transform={`translate(${pts[0]!.x},${pts[0]!.y})`}
+          >
             <rect
               x={-boxWidth / 2}
               y={-11}
@@ -728,6 +771,7 @@ export function ChartDrawingOverlay({
             elements.push(
               <text
                 key={`fib-label-${drawing.id}-${label}`}
+                data-drawing-id={drawing.id}
                 x={width - 6}
                 y={y - 4}
                 fill={drawing.color}

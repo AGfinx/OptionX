@@ -111,8 +111,11 @@ export function fibonacciPrices(p1: number, p2: number): number[] {
   return FIBONACCI_LEVELS.map(({ ratio }) => p1 + (p2 - p1) * ratio);
 }
 
+let drawingIdCounter = 0;
+
 export function generateId(): string {
-  return `draw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+  drawingIdCounter += 1;
+  return `draw-${Date.now().toString(36)}-${drawingIdCounter}`;
 }
 
 export function isTimeBased(value: number | string): value is number {

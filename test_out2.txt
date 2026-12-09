@@ -1,0 +1,81 @@
+
+> optionx@0.1.0 test C:\Users\ABHIJEET\Desktop\Downloads\trading platform
+> vitest run "chartDrawingTools" "-t" "renders each drawing type"
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/Users/ABHIJEET/Desktop/Downloads/trading platform[39m
+
+(node:14208) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+stderr | __tests__/chartDrawingTools.test.tsx > chart drawing overlay rendering & interaction > renders each drawing type as SVG elements
+An update to ChartDrawingOverlay inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+An update to ChartDrawingOverlay inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
+
+ [31mΓ¥»[39m __tests__/chartDrawingTools.test.tsx [2m([22m[2m19 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m18 skipped[39m[2m)[22m[32m 43[2mms[22m[39m
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22madds each drawing type and tracks the selected drawing
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22mselects and deletes a drawing
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22mclears all drawings
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22mmoves a single anchor and moves a whole drawing
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22mundo and redo restore drawing states
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22mpersistence loads drawings for a chart id and saves on mutation
+   [2m[90mΓåô[39m[22m chart drawing store[2m > [22msetDrawingStyle updates new-drawing style
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mrenders nothing until chart and container are ready
+[31m   [31m├ù[31m chart drawing overlay rendering & interaction[2m > [22mrenders each drawing type as SVG elements[39m[32m 42[2mms[22m[39m
+[31m     ΓåÆ expected  to have a length of 1 but got +0[39m
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mrenders selection handles for the selected drawing
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mconverts screen coordinates to chart coordinates when drawing
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mdeletes the nearest drawing under the pointer in eraser mode
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mmoves a drawing anchor when dragging a handle
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mresponds to keyboard shortcuts
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mEscape cancels the active tool and Delete removes selection
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mundo / redo via keyboard modifiers
+   [2m[90mΓåô[39m[22m chart drawing overlay rendering & interaction[2m > [22mcleans up listeners and animation frame on unmount
+   [2m[90mΓåô[39m[22m drawings survive zoom, pan and resize[2m > [22mrecomputes screen positions when the container resizes
+   [2m[90mΓåô[39m[22m drawings survive zoom, pan and resize[2m > [22mkeeps drawings anchored to time/price after zoom/pan events fire
+
+ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ» Failed Tests 1 ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»
+
+ FAIL  __tests__/chartDrawingTools.test.tsx > chart drawing overlay rendering & interaction > renders each drawing type as SVG elements
+AssertionError: expected  to have a length of 1 but got +0
+
+- Expected
++ Received
+
+- 1
++ 0
+
+ Γ¥» __tests__/chartDrawingTools.test.tsx:441:60
+    439|     expect(svg).toBeInTheDocument();
+    440|     // one <line> per anchor pair for trend-line
+    441|     expect(svg.querySelectorAll('[data-drawing-id="t1"]')).toHaveLengtΓÇª
+       |                                                            ^
+    442|     expect(svg.querySelectorAll('[data-drawing-id="h1"]')).toHaveLengtΓÇª
+    443|     expect(svg.querySelectorAll('[data-drawing-id="v1"]')).toHaveLengtΓÇª
+
+ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»ΓÄ»[1/1]ΓÄ»
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m18 skipped[39m[90m (19)[39m
+[2m   Start at [22m 19:57:38
+[2m   Duration [22m 1.44s[2m (transform 76ms, setup 240ms, collect 119ms, tests 43ms, environment 476ms, prepare 211ms)[22m
+
+ΓÇëELIFECYCLEΓÇë Test failed. See above for more details.
