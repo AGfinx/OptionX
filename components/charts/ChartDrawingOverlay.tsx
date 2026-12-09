@@ -96,15 +96,12 @@ export function ChartDrawingOverlay({
     lineWidth,
     lineStyle,
     text,
-    setActiveTool,
     selectDrawing,
     addDrawing,
     updateDrawing,
     deleteDrawing,
     moveAnchor,
     moveDrawing,
-    undo,
-    redo,
     pushHistory,
   } = useDrawingStore();
 
@@ -170,12 +167,13 @@ export function ChartDrawingOverlay({
   // --- keyboard shortcuts ---------------------------------------------
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const { activeTool: tool } = useDrawingStore.getState();
+      const store = useDrawingStore.getState();
+      const tool = store.activeTool;
       const isCmd = e.ctrlKey || e.metaKey;
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (tool !== 'cursor') setActiveTool('cursor');
+        if (tool !== 'cursor') store.setActiveTool('cursor');
         dragRef.current = {
           mode: 'none',
           drawingId: null,
@@ -190,20 +188,20 @@ export function ChartDrawingOverlay({
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        const id = useDrawingStore.getState().selectedId;
-        if (id !== null) deleteDrawing(id);
+        const id = store.selectedId;
+        if (id !== null) store.deleteDrawing(id);
         return;
       }
 
       if (isCmd && e.key === 'z' && !e.shiftKey) {
         e.preventDefault();
-        undo();
+        store.undo();
         return;
       }
 
       if (isCmd && e.key === 'z' && e.shiftKey) {
         e.preventDefault();
-        redo();
+        store.redo();
         return;
       }
 
@@ -224,12 +222,12 @@ export function ChartDrawingOverlay({
       const target = shortcutToTool[key];
       if (target && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        setActiveTool(target);
+        store.setActiveTool(target);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setActiveTool, deleteDrawing, undo, redo]);
+  }, []);
 
   // --- helpers --------------------------------------------------------
   const ready = Boolean(chartApi && priceApi && width > 0 && height > 0);
@@ -288,17 +286,6 @@ export function ChartDrawingOverlay({
       // client coordinates offset by the container's bounding rect give svg
       // coordinates. This avoids relying on SVG CTM (unavailable in jsdom).
       const rect = el.getBoundingClientRect();
-      // eslint-disable-next-line no-console
-      console.log(
-        '[overlay] svgPoint clientX=',
-        clientX,
-        'clientY=',
-        clientY,
-        'rect.left=',
-        rect.left,
-        'rect.top=',
-        rect.top
-      );
       return { x: clientX - rect.left, y: clientY - rect.top };
     },
     [containerRef]
@@ -372,19 +359,6 @@ export function ChartDrawingOverlay({
       if (!sp) return;
       const t = timeFromScreen(chartApiRef.current!, sp.x);
       const p = priceFromScreen(priceApiRef.current!, sp.y);
-      // eslint-disable-next-line no-console
-      console.log(
-        '[overlay] startCreate sp=',
-        sp,
-        't=',
-        t,
-        'p=',
-        p,
-        'chartApiRef=',
-        !!chartApiRef.current,
-        'priceApiRef=',
-        !!priceApiRef.current
-      );
       if (t === null || p === null) return;
       const anchor: ChartAnchor = { time: t, price: p };
       const style = defaultStyleFor();
@@ -689,6 +663,7 @@ export function ChartDrawingOverlay({
           elements.push(
             <polygon
               key={`${drawing.id}-head`}
+              data-drawing-id={`${drawing.id}-head`}
               points={`${to.x},${to.y} ${to.x - headLen * Math.cos(angle - Math.PI / 6)},${to.y - headLen * Math.sin(angle - Math.PI / 6)} ${to.x - headLen * Math.cos(angle + Math.PI / 6)},${to.y - headLen * Math.sin(angle + Math.PI / 6)}`}
               fill={drawing.color}
               className="optionx-drawing"

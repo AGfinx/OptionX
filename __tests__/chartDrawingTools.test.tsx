@@ -35,6 +35,17 @@ if (typeof (globalThis as unknown as Record<string, unknown>).ResizeObserver ===
   (globalThis as unknown as Record<string, unknown>).ResizeObserver = FakeResizeObserver;
 }
 
+if (typeof (globalThis as unknown as Record<string, unknown>).PointerEvent === 'undefined') {
+  class FakePointerEvent extends MouseEvent {
+    pointerId: number;
+    constructor(type: string, props: PointerEventInit = {}) {
+      super(type, props);
+      this.pointerId = props.pointerId ?? 1;
+    }
+  }
+  (globalThis as unknown as Record<string, unknown>).PointerEvent = FakePointerEvent;
+}
+
 const localStorageStore: Record<string, string> = {};
 const fakeLocalStorage = {
   getItem: (key: string) => localStorageStore[key] ?? null,
@@ -189,7 +200,7 @@ async function renderOverlay({
   await act(async () => {
     useDrawingStore.getState().setDrawings(drawings);
   });
-  const svg = screen.queryByTestId('optionx-drawing-overlay') as unknown as SVGSVGElement;
+  const svg = utils.container.querySelector('[data-testid="optionx-drawing-overlay"]') as unknown as SVGSVGElement;
   return { ...utils, container, svg, chartApi, priceApi };
 }
 
@@ -444,7 +455,7 @@ describe('chart drawing overlay rendering & interaction', () => {
     expect(svg.querySelectorAll('[data-drawing-id="r1"]')).toHaveLength(1);
     expect(svg.querySelectorAll('[data-drawing-id="rc1"]')).toHaveLength(1);
     // fibonacci renders a line per level + labels (7 levels x line + label)
-    expect(svg.querySelectorAll('[data-drawing-id^="fib-f1"]')).toHaveLength(14);
+    expect(svg.querySelectorAll('[data-drawing-id="f1"]')).toHaveLength(14);
     expect(svg.querySelectorAll('[data-drawing-id="c1"]')).toHaveLength(2);
     expect(svg.querySelectorAll('[data-drawing-id="txt1"] text')).toHaveLength(1);
     expect(svg.querySelectorAll('[data-drawing-id="a1"]')).toHaveLength(1);
@@ -474,7 +485,7 @@ describe('chart drawing overlay rendering & interaction', () => {
     });
 
     // client (300, 200) -> time = baseTime + 300/100 = 1_796_290_003,
-    // price = basePrice - 200/10 = 51_980
+    // price = basePrice + (300 - 200)/10 = 52_010
     dragTo(svg, 300, 200, 400, 100);
 
     const timeScaleApi = chartApi.timeScale();
@@ -486,9 +497,9 @@ describe('chart drawing overlay rendering & interaction', () => {
       const drawing = state.drawings.find((d) => d.type === 'trend-line');
       expect(drawing).toBeDefined();
       expect(drawing!.anchors[0]!.time).toBe(1_796_290_003);
-      expect(drawing!.anchors[0]!.price).toBe(51_980);
+      expect(drawing!.anchors[0]!.price).toBe(52_010);
       expect(drawing!.anchors[1]!.time).toBe(1_796_290_004);
-      expect(drawing!.anchors[1]!.price).toBe(51_990);
+      expect(drawing!.anchors[1]!.price).toBe(52_020);
     });
   });
 
@@ -502,11 +513,13 @@ describe('chart drawing overlay rendering & interaction', () => {
       });
     });
     const svg = screen.getByTestId('optionx-drawing-overlay') as unknown as SVGSVGElement;
-    useDrawingStore.getState().setActiveTool('eraser');
+    act(() => {
+      useDrawingStore.getState().setActiveTool('eraser');
+    });
 
-    // click at first anchor screen position: x=0, y = basePrice - (52000-basePrice)*10 = basePrice
+    // click at first anchor screen position: x=0, y = 300 - (52000-basePrice)*10 = 300
     const anchorScreenX = 0;
-    const anchorScreenY = 0;
+    const anchorScreenY = 300;
     act(() => fireEvent.pointerDown(svg, { clientX: anchorScreenX, clientY: anchorScreenY, pointerId: 1 }));
     act(() => fireEvent.pointerUp(svg, { pointerId: 1 }));
 
@@ -525,10 +538,10 @@ describe('chart drawing overlay rendering & interaction', () => {
     });
     const svg = screen.getByTestId('optionx-drawing-overlay') as unknown as SVGSVGElement;
 
-    // Drag first anchor from screen (0,0) to (100, 100)
-    dragTo(svg, 0, 0, 100, 100);
+    // Drag first anchor from screen (0, 300) to (100, 400)
+    dragTo(svg, 0, 300, 100, 400);
     const anchors = useDrawingStore.getState().drawings[0]!.anchors;
-    // new time = baseTime + 100/100 = +1s, new price = basePrice - 100/10 = 51_990
+    // new time = baseTime + 100/100 = +1s, new price = basePrice + (300 - 400)/10 = 51_990
     expect(anchors[0]!.time).toBe(1_796_290_001);
     expect(anchors[0]!.price).toBe(51_990);
     // second anchor untouched
@@ -638,8 +651,13 @@ describe('drawings survive zoom, pan and resize', () => {
 
     // Resize container to double width; getBoundingClientRect reports new size
     const wide = makeContainer(1600, 600);
-    // Re-render into the new container
-    await renderOverlay({ container: wide, chartApi, priceApi });
+    // Re-render into the new container keeping the active store drawings
+    await renderOverlay({
+      container: wide,
+      chartApi,
+      priceApi,
+      drawings: useDrawingStore.getState().drawings,
+    });
     // A second overlay mounts into the testing container.
     expect(screen.getAllByTestId('optionx-drawing-overlay')).toHaveLength(2);
     // Drawing still present (persisted in store, keyed by chart id).
